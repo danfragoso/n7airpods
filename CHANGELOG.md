@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 - NanoApps 1.1.4
 
 - Moved to NanoApps 1.1.4 (`40e92c8`). The 0.1.0 installer pinned NanoApps 1.0.1, so on an iPod already running
   a newer NanoApps it replaced the resident with an older one and lost what 1.1.x added (iOS app support,
