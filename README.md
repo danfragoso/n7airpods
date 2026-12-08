@@ -71,7 +71,7 @@ cd n7airpods
 ./install.sh                  # builds, then installs the resident (the iPod restarts), then the app
 ```
 
-`install.sh` downloads NanoApps at the exact commit this project was made against, applies
+`install.sh` downloads NanoApps at the exact commit this project was made against (NanoApps 1.1.4), applies
 [a small patch](integration/nanoapps-aap.patch), adds the resident modules and the app, and builds with NanoApps'
 own `./start`. The first run is slow: NanoApps installs missing build tools and compiles LVGL from scratch.
 Keep the iPod connected by USB until it says **Done**, then unplug it.

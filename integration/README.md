@@ -13,7 +13,7 @@ do not touch this by hand: `../install.sh` does it. This folder is the source of
 | `btlog.c` | `system/silver_resident/` | Bluetooth flight recorder (observation only) |
 | `did_spoof.c` | `system/silver_resident/` | Device-ID record experiment (off by default) |
 
-The patch is made against NanoApps commit `0c2bd815217b964f364edd527ae07c72b4217b94` (the one `install.sh`
+The patch is made against NanoApps 1.1.4, commit `40e92c82b8c5cce11e6c1db3032e673aac139990` (the one `install.sh`
 pins). It changes `sdk/hb_shared.h`, `sdk/hb_lv_surface.c`, `system/silver_resident/Makefile`,
 `system/silver_resident/compat_fixes.h` and `system/silver_resident/silver_resident.c`. What each change is for is
 in [../docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md#changes-to-nanoapps).
@@ -22,7 +22,7 @@ in [../docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md#changes-to-nanoapps).
 
 ```sh
 git clone https://github.com/nfzerox/NanoApps && cd NanoApps
-git checkout 0c2bd815217b964f364edd527ae07c72b4217b94
+git checkout 40e92c82b8c5cce11e6c1db3032e673aac139990
 git apply /path/to/n7airpods/integration/nanoapps-aap.patch
 cp /path/to/n7airpods/integration/{aap_le.c,aap_transport.c,aes128.c,aes128.h,btlog.c,did_spoof.c} system/silver_resident/
 cp /path/to/n7airpods/integration/hb_aap_shared.h sdk/
