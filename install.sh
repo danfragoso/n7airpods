@@ -21,7 +21,7 @@
 set -euo pipefail
 
 NANOAPPS_REPO="https://github.com/nfzerox/NanoApps.git"
-NANOAPPS_COMMIT="0c2bd815217b964f364edd527ae07c72b4217b94"    # what integration/nanoapps-aap.patch applies to
+NANOAPPS_COMMIT="40e92c82b8c5cce11e6c1db3032e673aac139990"    # NanoApps 1.1.4; what integration/nanoapps-aap.patch applies to
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="$HERE/.nanoapps"

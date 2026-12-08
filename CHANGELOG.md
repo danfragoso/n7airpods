@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Moved to NanoApps 1.1.4 (`40e92c8`). The 0.1.0 installer pinned NanoApps 1.0.1, so on an iPod already running
+  a newer NanoApps it replaced the resident with an older one and lost what 1.1.x added (iOS app support,
+  Lightning EarPods, the H2 AirPods Bluetooth fix, status-bar icons). `--restore-stock` now restores the 1.1.4
+  resident as well. The patch makes the same five changes; only its context moved.
+
 ## 0.1.0 - first public release
 
 - AirPods page for the iPod nano 7G (NanoApps app `aap_ctl`): battery for left bud, right bud and case with
