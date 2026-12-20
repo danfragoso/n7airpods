@@ -31,8 +31,10 @@
 
 #ifdef AAP_LE_HOST_TEST                 /* host tests have 64-bit pointers: skip the DRAM range check */
 #define IN_DRAM(p)  ((p) != 0)
+#define AAP_DMB() __sync_synchronize()
 #else
 #define IN_DRAM(p)  ((uint32_t)(p) >= 0x08000000u && (uint32_t)(p) < 0x0c000000u)
+#define AAP_DMB() __asm__ volatile("dmb sy" : : : "memory")
 #endif
 
 /* firmware 39A10023, Thumb entry points */
@@ -127,7 +129,7 @@ void aap_le_on_adv(unsigned dev, unsigned type, const volatile unsigned char *rp
     for (unsigned k = 0; k < n; k++) s_q[slot].d[k] = rpt[0x18 + k];
     s_q[slot].n = (uint8_t)n;
     s_q[slot].rssi = (int8_t)rpt[0x12];
-    __asm__ volatile("dmb sy" : : : "memory");
+    AAP_DMB();
     s_qw = w + 1u;
 }
 
@@ -259,7 +261,7 @@ void aap_le_poll(void)
         uint32_t slot = s_qr % QN;
         uint8_t b[32]; unsigned n = s_q[slot].n; int rssi = s_q[slot].rssi;
         for (unsigned k = 0; k < n && k < 32u; k++) b[k] = s_q[slot].d[k];
-        __asm__ volatile("dmb sy" : : : "memory");
+        AAP_DMB();
         s_qr = s_qr + 1u;
         process_adv(b, n, rssi);
     }
