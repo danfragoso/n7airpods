@@ -1,27 +1,19 @@
 #!/usr/bin/env bash
-# install.sh - add the AirPods app to an iPod nano 7G that runs NanoApps.
-#
-#   ./install.sh                 build everything from source and install it on the connected iPod nano
-#   ./install.sh --build-only    build only; touch nothing on the iPod (a good first run)
-#   ./install.sh --restore-stock put NanoApps' own, unpatched resident back on the iPod
-#
-# What it does, in order:
-#   1. gets NanoApps (github.com/nfzerox/NanoApps) at the exact commit this project was made against
-#   2. applies integration/nanoapps-aap.patch, adds the resident modules (integration/*.c) and the app
-#      (app/aap_ctl) to that checkout
-#   3. builds the app and the patched resident with NanoApps' own ./start (which installs missing
-#      compilers and tools itself, the first run takes a few minutes)
-#   4. installs the resident first (the iPod restarts), then the app
-#
-# Options:
-#   --nanoapps DIR   use DIR for the NanoApps checkout (default: ./.nanoapps, created if missing)
-#   --no-apple-art   build without Apple's AirPods pictures and icon art (the page draws generic stand-ins)
-#   --yes            do not ask before writing to the iPod
-#   -h, --help       this text
+# ./install.sh                 download, verify and unpack the prebuilt files for manual copying
+# ./install.sh --from-source   build and install via USB (macOS/Linux)
+# ./install.sh --build-only    build locally without writing to the iPod
+# ./install.sh --restore-stock reinstall the unpatched NanoApps resident
+# --nanoapps DIR               choose a source checkout (implies --from-source)
+# --no-apple-art               omit Apple artwork (implies --from-source)
+# --yes                        skip USB install confirmation
+# -h, --help                   show this help
 set -euo pipefail
 
+VERSION=0.1.2
+PREBUILT_SHA256=c890d488be067134b4fc2e84650c4b0505e2a37781d1be088dfbb7c6685bce6e
+SOURCE=0
 NANOAPPS_REPO="https://github.com/nfzerox/NanoApps.git"
-NANOAPPS_COMMIT="40e92c82b8c5cce11e6c1db3032e673aac139990"    # NanoApps 1.1.4; what integration/nanoapps-aap.patch applies to
+NANOAPPS_COMMIT="31946cd88c9f54d0fd9f0f5517c1e78a2f99138e"    # NanoApps release build
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="$HERE/.nanoapps"
@@ -34,19 +26,42 @@ note() { printf '    %s\n' "$*"; }
 die()  { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "'$1' is required but not installed"; }
 
-usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --nanoapps)      [ $# -ge 2 ] || die "--nanoapps needs a directory"; WORK="$2"; shift 2 ;;
+        --from-source)   SOURCE=1; shift ;;
+        --nanoapps)      SOURCE=1; [ $# -ge 2 ] || die "--nanoapps needs a directory"; WORK="$2"; shift 2 ;;
         --build-only)    BUILD_ONLY=1; shift ;;
         --restore-stock) RESTORE=1; shift ;;
-        --no-apple-art)  export APPLE_ART=0; shift ;;
+        --no-apple-art)  SOURCE=1; export APPLE_ART=0; shift ;;
         --yes|-y)        ASSUME_YES=1; shift ;;
         -h|--help)       usage; exit 0 ;;
         *)               die "unknown option: $1 (try --help)" ;;
     esac
 done
+
+if [ "$SOURCE$BUILD_ONLY$RESTORE" = 000 ]; then
+    need curl
+    need unzip
+    name="n7airpods-$VERSION-prebuilt.zip"
+    mkdir -p "$HERE/build"
+    dest="$(mktemp -d "$HERE/build/n7airpods-$VERSION.XXXXXX")"
+    say "Downloading $name"
+    curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 \
+        "https://github.com/danfragoso/n7airpods/releases/download/v$VERSION/$name" -o "$dest/$name"
+    if command -v shasum >/dev/null; then
+        digest="$(shasum -a 256 < "$dest/$name")"
+    else
+        need sha256sum
+        digest="$(sha256sum < "$dest/$name")"
+    fi
+    [ "${digest%% *}" = "$PREBUILT_SHA256" ] || die "Prebuilt checksum mismatch. Do not install."
+    unzip -q "$dest/$name" -d "$dest"
+    say "Verified and unpacked in $dest. Nothing written to the iPod."
+    cat "$dest/READ-ME-FIRST.txt"
+    exit 0
+fi
 
 need git
 need python3
@@ -156,6 +171,9 @@ if [ "$BUILD_ONLY" = 1 ]; then
     exit 0
 fi
 
+# Fail before changing the resident if app packaging dependencies are broken.
+(cd "$WORK" && python3 tools/build_apps.py --help >/dev/null) ||
+    die "Cannot load the NanoApps packager. Run ./install.sh for the prebuilt files."
 # --- install ----------------------------------------------------------------------------------------------
 confirm "This writes to the connected iPod nano 7G: it replaces NanoApps' resident with the patched one,
 installs the AirPods app, and restarts the iPod (twice). NanoApps keeps a backup of what it replaces in
@@ -172,7 +190,7 @@ for attempt in 1 2 3 4 5 6; do
     note "attempt $attempt failed (the iPod may still be restarting); waiting..."
     sleep 6
 done
-[ "$ok" = 1 ] || die "the app did not install. The resident is already updated; run ./install.sh again."
+[ "$ok" = 1 ] || die "the app did not install. The resident is already updated; run ./install.sh --from-source again."
 
 say "Done."
 note "On the iPod: pair your AirPods in Settings if you have not, connect them, then open the AirPods app."

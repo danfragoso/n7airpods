@@ -111,33 +111,34 @@ index 2df9c89..c7a7d27 100644
  
  /* Entry point. The resident calls entry(0, fb, w, h, shared) on EVERY launch; we set up
 diff --git a/sdk/hb_shared.h b/sdk/hb_shared.h
-index ad73c64..a0814e5 100644
+index 5127aa9..6baf3ae 100644
 --- a/sdk/hb_shared.h
 +++ b/sdk/hb_shared.h
-@@ -68,6 +68,10 @@ typedef struct hb_shared {
-     /* Appended (version unchanged): status-bar icons, see hb_statusicon.h. Check
-      * statusicon.magic == HB_STATUSICON_SLOT_MAGIC first: older residents end before it. */
-     hb_statusicon_slot_t statusicon;
-+    /* Appended, self-identifying extension; old apps ignore it. The AAP app
-+     * must validate magic, ABI and size before accessing resident-owned state. */
+@@ -76,6 +76,10 @@ typedef struct hb_shared {
+     /* Appended (version unchanged): networking over Bluetooth tethering, see hb_net.h.
+      * Check net.magic == HB_NET_SLOT_MAGIC first: older residents end before it. */
+     hb_net_slot_t net;
++    /* Appended (version unchanged): resident-owned AirPods protocol state.
++     * Check aap_magic before dereferencing aap_state; older residents end before it. */
 +    uint32_t aap_magic;
 +    void *aap_state;
  } hb_shared_t;
  
  /* Set by the image's entry (resident: its own block; app: the entry argument). */
 diff --git a/system/silver_resident/Makefile b/system/silver_resident/Makefile
-index b8c7fe2..e620c9a 100644
+index 8fa7464..129c730 100644
 --- a/system/silver_resident/Makefile
 +++ b/system/silver_resident/Makefile
-@@ -4,7 +4,7 @@
+@@ -4,7 +4,8 @@
  # (trampolines, vtable copies, trace ring, shared app state) is part of that
  # block; the stub zeroes it before calling payload_entry.
  APP_NAME := silver_resident
--SRCS     := silver_resident.c bluetooth_fix.c dock_fix.c earpods.c ../../sdk/hb_app_catalog.c
-+SRCS     := silver_resident.c bluetooth_fix.c dock_fix.c earpods.c btlog.c did_spoof.c aap_transport.c aap_le.c aes128.c ../../sdk/hb_app_catalog.c
+-SRCS     := silver_resident.c bluetooth_fix.c dock_fix.c earpods.c ../../sdk/hb_app_catalog.c \
++SRCS     := silver_resident.c bluetooth_fix.c dock_fix.c earpods.c btlog.c did_spoof.c \
++            aap_transport.c aap_le.c aes128.c ../../sdk/hb_app_catalog.c \
+             bt_serial.c bt_link.c bt_rfcomm.c bt_sdp.c
  RELOC    := 1
  EXTRA_CFLAGS += -DHB_RAWMSG_TRACE
- include ../../sdk/hb_app.mk
 diff --git a/system/silver_resident/compat_fixes.h b/system/silver_resident/compat_fixes.h
 index 9211679..e422094 100644
 --- a/system/silver_resident/compat_fixes.h
@@ -179,22 +180,20 @@ index 9211679..e422094 100644
 +
  #endif
 diff --git a/system/silver_resident/silver_resident.c b/system/silver_resident/silver_resident.c
-index 9d63c61..dd51211 100644
+index b08d3da..7b99119 100644
 --- a/system/silver_resident/silver_resident.c
 +++ b/system/silver_resident/silver_resident.c
-@@ -1573,6 +1573,11 @@ static int rawmsg_hook(void *self, void *msg)
- __attribute__((section(".text.hook"), used, noinline))
- static int action_hook(void *self, const char *name, void *msg)
- {
-+    /* AAP channel upkeep: this dispatch hook is the context where opening the
-+     * channel is known safe (the app's own heap context killed the device).
-+     * No-op unless the user asked (Connect) and an AVDTP link exists. */
+@@ -1788,6 +1788,9 @@ static int action_hook(void *self, const char *name, void *msg)
+     /* Bluetooth serial link upkeep (hb_bt.h). This dispatch hook is the context n7airpods proved
+      * safe for L2CAP work. Cheap when idle; opens nothing until an app asks. */
+     bt_serial_poll();
++    /* AAP channel upkeep: resident dispatch context is safe for L2CAP work.
++     * No-op unless the app requested Connect and an AVDTP link exists. */
 +    hb_aap_poll();
-+
+
      /* (2) Once per boot: build every forwarding trampoline (in our .bss) from
       * the verified 39A10023 stock prologue, then point the firmware entry at our
-      * hook. Always from the stock bytes, so a firmware entry a previous boot
-@@ -1586,6 +1591,15 @@ static int action_hook(void *self, const char *name, void *msg)
+@@ -1802,6 +1805,15 @@ static int action_hook(void *self, const char *name, void *msg)
          hb_trace_log("DOCKFIX ", (uint32_t)dock_fix, 0);
          hb_boot_report(0x154u, (uint32_t)bt_fix);
          hb_boot_report(0x158u, (uint32_t)dock_fix);
@@ -210,9 +209,9 @@ index 9d63c61..dd51211 100644
          hb_silver_patch_function_stock(ADDR_GETRESOURCE, (void *)&getres_hook,
                                         s_getres_tramp,
                                         GETRES_STOCK, sizeof GETRES_STOCK);
-@@ -2142,6 +2156,7 @@ void payload_entry(void *image_base, uint32_t image_span, uint32_t resident_vers
-     s_shared.statusicon.get   = hb_statusicon_get;
-     s_shared.statusicon.magic = HB_STATUSICON_SLOT_MAGIC;
+@@ -2989,6 +3001,7 @@ void payload_entry(void *image_base, uint32_t image_span, uint32_t resident_vers
+     s_shared.bt.get   = bt_serial_api;
+     s_shared.bt.magic = HB_BT_SLOT_MAGIC;
      hb_shared = &s_shared;
 +    hb_aap_init();
  

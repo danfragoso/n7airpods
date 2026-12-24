@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.2 - NanoApps 31946cd
+
+- Default to the prebuilt app and resident. Running `./install.sh` verifies and extracts the ZIP for manual copying.
+  Use `--from-source` for USB installation. Check packaging imports before changing the resident (#2).
+- Wrap the resident with NanoApps version metadata and checksum for disk installation.
+- Integrate #6 by @devaudrey and update to NanoApps `31946cd`. Preserve Bluetooth serial polling and the
+  Bluetooth and network shared slots. Use a portable memory barrier for host tests.
+
 ## 0.1.1 - NanoApps 1.1.4
 
 - Moved to NanoApps 1.1.4 (`40e92c8`). The 0.1.0 installer pinned NanoApps 1.0.1, so on an iPod already running
