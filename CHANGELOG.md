@@ -1,11 +1,19 @@
 # Changelog
 
-## 0.1.2 - NanoApps da072f0
+## 0.1.2 - NanoApps 31946cd
 
-- Migrated the resident integration to the latest NanoApps release build (`da072f0`,
-  `da072f0159c5c1af324c8a679cc618624fa9007a`). The patch preserves NanoApps' current Bluetooth
-  serial/RFCOMM modules and appends the AAP shared-state extension after the existing shared slots.
-  AAP polling is integrated alongside the existing Bluetooth serial poll.
+- Default to the prebuilt app and resident. Running `./install.sh` verifies and extracts the ZIP for manual copying.
+  Use `--from-source` for USB installation. Check packaging imports before changing the resident (#2).
+- Wrap the resident with NanoApps version metadata and checksum for disk installation.
+- Integrate #6 by @devaudrey and update to NanoApps `31946cd`. Preserve Bluetooth serial polling and the
+  Bluetooth and network shared slots. Use a portable memory barrier for host tests.
+
+## 0.1.1 - NanoApps 1.1.4
+
+- Moved to NanoApps 1.1.4 (`40e92c8`). The 0.1.0 installer pinned NanoApps 1.0.1, so on an iPod already running
+  a newer NanoApps it replaced the resident with an older one and lost what 1.1.x added (iOS app support,
+  Lightning EarPods, the H2 AirPods Bluetooth fix, status-bar icons). `--restore-stock` now restores the 1.1.4
+  resident as well. The patch makes the same five changes; only its context moved.
 
 ## 0.1.0 - first public release
 

@@ -1,0 +1,18 @@
+AirPods for iPod nano 7G (firmware 1.1.2, NanoApps build 31946cd)
+Experimental. This replaces the shared NanoApps resident. The build has
+been checked on a computer and still needs testing on an iPod.
+
+1. Install NanoApps first. Connect the nano in disk mode.
+2. Back up Library/resident.hbapp and any existing Apps/AirPods.nanoapp
+   to your computer. Keep these backups together.
+3. Copy AirPods.nanoapp into the iPod's existing Apps folder. Copy
+   resident.hbapp into its Library folder. Replace only those two items.
+   Do not replace the entire Apps or Library folder.
+4. Eject safely, disconnect and restart the nano to load the resident.
+   Connect your AirPods, then open AirPods.
+
+To roll back, restore both backups (remove AirPods.nanoapp if new),
+eject and restart. If you have a newer NanoApps build, check compatibility
+first. Installing this resident can revert features of newer builds.
+
+https://github.com/danfragoso/n7airpods

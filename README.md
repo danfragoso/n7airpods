@@ -49,7 +49,7 @@ These are renders of the real page code with mock data (`tools/ui_preview`), not
 | | |
 |---|---|
 | iPod | iPod nano 7th generation, firmware 1.1.2, running [NanoApps](https://github.com/nfzerox/NanoApps) |
-| Computer for the install | macOS (tested) or Linux (whatever NanoApps' own installer supports) |
+| Computer for the install | Any computer that can copy files to the iPod disk |
 | AirPods, **tested** | AirPods Pro 2 (USB-C), AirPods Pro 3 (A3064) |
 | AirPods, supported on paper | AirPods 1, 2, 3, 4 (and 4 with ANC), Pro, Pro 2, Max, Max (USB-C) |
 
@@ -64,40 +64,39 @@ You need an iPod nano 7G that already runs NanoApps (follow
 [its README](https://github.com/nfzerox/NanoApps#download-and-install-nanoapps) first), and AirPods paired with the
 nano in its Bluetooth settings.
 
+### Prebuilt package (recommended)
+
+1. Download [n7airpods-0.1.2-prebuilt.zip](https://github.com/danfragoso/n7airpods/releases/download/v0.1.2/n7airpods-0.1.2-prebuilt.zip)
+   and unzip it. No compiler, Python or `ipodhax` is needed. On macOS or Linux, running `./install.sh`
+   from this checkout downloads, verifies and extracts the same package locally.
+2. Connect the nano in disk mode. Back up `Library/resident.hbapp` and any existing
+   `Apps/AirPods.nanoapp` to your computer.
+3. Copy **AirPods.nanoapp** into the existing **Apps** folder and **resident.hbapp** into **Library**.
+   Replace only those two items. Keep all other apps and library files.
+4. Eject safely, disconnect and restart the nano to load the resident. Connect your AirPods and open AirPods.
+
+The app and resident must be updated together. This package uses [NanoApps build 31946cd](https://github.com/nfzerox/NanoApps/releases/tag/build-31946cd88c9f54d0fd9f0f5517c1e78a2f99138e).
+Replacing a newer resident can undo newer features. This release was tested on a computer only.
+See [SHA256SUMS](https://github.com/danfragoso/n7airpods/releases/download/v0.1.2/SHA256SUMS) for the archive checksum.
+
+### Build and install over USB (optional, macOS or Linux)
+
 ```sh
 git clone https://github.com/danfragoso/n7airpods.git
 cd n7airpods
-./install.sh --build-only     # optional first run: builds everything, writes nothing to the iPod
-./install.sh                  # builds, then installs the resident (the iPod restarts), then the app
+./install.sh --build-only     # optional, writes nothing to the iPod
+./install.sh --from-source    # builds and installs, with restarts
 ```
 
-`install.sh` downloads NanoApps at the exact release commit this project targets (`da072f0`), applies
-[a small patch](integration/nanoapps-aap.patch), adds the resident modules and the app, and builds with NanoApps'
-own `./start`. The first run is slow: NanoApps installs missing build tools and compiles LVGL from scratch.
-Keep the iPod connected by USB until it says **Done**, then unplug it.
-
-What it changes on the iPod: it replaces NanoApps' **resident** (the program NanoApps keeps loaded) with a patched
-one, and adds `Apps/AirPods.nanoapp`. NanoApps keeps a backup of what it replaces in
-`.nanoapps/build/install-backups`.
-
-Options: `--nanoapps DIR` (use another NanoApps checkout), `--no-apple-art` (leave out Apple's pictures, see
-[docs/ASSETS.md](docs/ASSETS.md)), `--yes` (do not ask before writing to the iPod).
-
-### Prebuilt files
-
-Each [release](../../releases) has `n7airpods-<version>-prebuilt.zip` with `Apps/AirPods.nanoapp` and
-`Library/resident.hbapp` (the same layout as NanoApps' own disk ZIP) and a `SHA256SUMS` file. They are built from the
-tagged source by the same recipe as `install.sh`. **`install.sh` is the tested way to install.** Copying the two
-files onto the iPod by hand follows how NanoApps documents adding apps, but I have not tried replacing the
-resident that way: NanoApps' installer replaces it, restarts the iPod and checks the version, and a plain file copy
-may not take effect.
+NanoApps downloads build dependencies on the first run. Keep the nano connected until installation finishes.
+USB install backups are in `.nanoapps/build/install-backups`. Use `--nanoapps DIR` for a fresh checkout if
+an older checkout is pinned to another version. See `./install.sh --help` for options.
 
 ### Updating and removing
 
-- **Update**: `git pull`, then `./install.sh` again.
-- **Remove the app**: delete `Apps/AirPods.nanoapp` from the iPod's disk.
-- **Put NanoApps' own resident back**: `./install.sh --restore-stock` (the same installer path, from an unpatched
-  checkout). The AirPods app then shows "Resident update needed" until you install it again.
+- To update, follow the prebuilt instructions with both files from the same release.
+- To roll back, restore both backups, removing `Apps/AirPods.nanoapp` if it was new. Eject and restart.
+- To rebuild and restore the stock resident, run `./install.sh --restore-stock`.
 
 ## Using it
 
@@ -117,11 +116,12 @@ Unplug, and they reconnect.
 |---|---|
 | "Connect Your AirPods" although they are connected | The page needs the normal audio link first. Check Bluetooth settings, put the AirPods in and reconnect, then tap **Try Again**. |
 | "Connecting..." does not go away | Tap **Try Again**. After three failed attempts the resident waits until the link changes or you retry. Taking the AirPods out and in again, or reconnecting, restarts it. |
-| "Resident update needed" | The app is installed but the resident is not the patched one. Run `./install.sh` again. |
+| "Resident update needed" | The app is installed but the resident is not the patched one. Copy both files from the same release, eject and restart. |
 | A switch snaps back with "Could not reach the AirPods" | The change could not be sent. Wait for the connection and try again. |
 | The switches do not reflect a change you made on your iPhone | The AirPods only announce their settings when they connect; nothing tells the nano about later changes. Reconnect to refresh. |
 | Case battery is dimmed or shows "-" | The case only advertises while its lid is open or it is charging; the page keeps the last level it saw. |
-| `install.sh`: "no iPod found" | Connect the iPod, wake it, and use a direct USB port. For "Input/output error" see NanoApps' README (`./start fsck`). |
+| Missing `ipodhax` during source install | Use the [prebuilt package](#install) to skip Python packaging. |
+| `install.sh --from-source` reports "no iPod found" | Connect the iPod, wake it, and use a direct USB port. For "Input/output error" see NanoApps' README (`./start fsck`). |
 | Something else | Read the device's log: in `.nanoapps`, run `./start trace 200`. The Bluetooth flight recorder is read with `python3 tools/btlog.py` (see [tools/README.md](tools/README.md)). Open an issue with what you see. |
 
 For debugging, the resident looks for two optional marker files at the path `/Apps/Data/` on the iPod:
@@ -134,6 +134,9 @@ switch on a device.
 ```sh
 ./install.sh --build-only          # patched NanoApps checkout in .nanoapps, app + resident built
 tools/run_host_tests.sh            # AES and BLE parser unit tests, no iPod needed
+export SOURCE_DATE_EPOCH=1798126097  # resident version for v0.1.2
+python3 tools/prebuilt.py .nanoapps 0.1.2  # stage ZIP and SHA256SUMS in build/
+python3 tools/test_prebuilt.py .nanoapps build/n7airpods-0.1.2-prebuilt.zip
 tools/ui_preview/                  # render the page on the desktop (see tools/README.md)
 ```
 
