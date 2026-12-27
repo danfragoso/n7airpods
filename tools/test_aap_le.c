@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include "hb_sdk.h"
 #include "hb_aap_shared.h"
-#include "compat_fixes.h"
+#include "aap_extension.h"
 
 static uint32_t g_now = 5000;
 uint32_t hb_time_uptime_ms(void) { return g_now; }

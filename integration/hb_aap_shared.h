@@ -1,12 +1,12 @@
-/* AAP transport state shared between the resident and the app.
+/* AAP transport state shared between the resident extension and the app.
  *
- * The resident must own the AAP channel: the L2CAP control block stores pointers
- * to the receive callback and its buffers, and app images are unloaded with their
- * heap arena. Opening from the app killed the device twice (see docs/FINDINGS.md),
- * while the same call from the resident's dispatch hook works.
+ * The resident extension must own the AAP channel: the L2CAP control block stores
+ * pointers to the receive callback and its buffers, and app images are unloaded
+ * with their heap arena. Opening from the app killed the device twice (see
+ * docs/FINDINGS.md), while the same call from resident dispatch works.
  *
- * The app therefore only *reads* this block (for display) and never dereferences
- * anything it does not own.
+ * The app therefore only *reads* this block (for display) and records intents
+ * in it; the extension owns the block's lifetime.
  */
 #ifndef HB_AAP_SHARED_H
 #define HB_AAP_SHARED_H

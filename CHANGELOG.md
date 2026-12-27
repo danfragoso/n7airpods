@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Build an experimental relocatable bridge that preserves the existing resident entry and trace callback.
+  It exposes either of two compatible legacy AirPods state layouts through a versioned query and does not
+  initialize a transport or install hooks when no compatible state is found.
+- Add offline resident composition, duplicate-marker rejection, bounded shared-state checks, and synthetic
+  emulator tests. These do not establish device compatibility.
+- Disable device publication until Themer/Layouts coexistence and recovery are hardware-validated.
+
 ## 0.1.2 - NanoApps da072f0
 
 - Migrated the resident integration to the latest NanoApps release build (`da072f0`,

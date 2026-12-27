@@ -1,25 +1,22 @@
 # How it works
 
-n7airpods adds two things to a NanoApps iPod nano: an **app** (the page you see) and a set of **resident
-modules** (the Bluetooth work). They share one small, versioned block of memory. The reasons for this split are
-the most important thing to understand about the project, because the obvious design (the app talks Bluetooth
-itself) crashed the device.
+n7airpods builds an **app** (the page you see) and an experimental **relocatable resident bridge**. The bridge
+calls the existing resident entry and exposes a compatible legacy resident-owned AirPods state through the
+trace-chained `hb_extension.h` query protocol. It does not start a transport or install Bluetooth or Home hooks.
+The app does not open Bluetooth itself; that design crashed the device during earlier testing.
 
 ```
  AirPods ──── classic BT (A2DP audio, AAP control) ───┐
          ──── BLE advertisements (case, lid, ears) ───┤
                                                       ▼
                          nano firmware Bluetooth stack (Open Interface BLUEmagic + Apple C++ layer)
-                                                      ▲  a few verified hooks
+                                                      ▲  existing resident-owned transport
  ┌────────────────────────────────────────────────────┴───────────────────────────────┐
- │ NanoApps resident (always loaded)             integration/                           │
- │   aap_transport.c  owns the AAP channel (L2CAP PSM 0x1001), decodes notifications    │
- │   aap_le.c         BLE advertisement listener and scan control (case battery, lid)   │
- │   aes128.c         decrypts the advertisements' exact battery levels                  │
- │   btlog.c          flight recorder for the stack's own log (observation only)        │
- │   did_spoof.c      Device-ID record experiment (off by default)                      │
+ │ Existing NanoApps/Themer resident              AirPods extension (integration/)       │
+ │   original entry owns transport and polling      bridge exposes existing AAP state   │
  └──────────────────────────────────┬─────────────────────────────────────────────────┘
-                 hb_aap_state_t: shared memory, magic + ABI + size checked
+            hb_extension.h query over the chained trace callback
+                 hb_aap_state_t: resident BSS, magic + ABI + size checked
  ┌──────────────────────────────────┴─────────────────────────────────────────────────┐
  │ aap_ctl app (LVGL)                            app/aap_ctl/                           │
  │   aap_ui.c      the page, the caches, the animations                                 │
@@ -35,11 +32,11 @@ and NanoApps unloads an app's image (and its heap) when the app closes. Opening 
 success and then killed the device, twice. The same call made from the resident's dispatch hook works and keeps
 working. So:
 
-- The resident opens, keeps and decodes the channel. Its state lives in its own `.bss`.
+- A compatible existing resident opens, keeps and decodes the channel. Its state lives in the resident's `.bss`.
 - The app **only reads** `hb_aap_state_t` and **records intent** in it: the mode it wants (`req_mode`), a setting
   to change (`req_ctl`), "try to connect" (`want_open`). A tap never touches Bluetooth.
 - The resident acts on those on its next poll. While the app is in the foreground the app's frame callback drives
-  the poll (the home screen's dispatch is quiet then); otherwise the resident's own dispatch hook does.
+  the poll (the home screen's dispatch is quiet then); otherwise the existing resident is responsible for polling.
 
 ## Opening the channel
 
@@ -72,34 +69,31 @@ device while connected is not seen until the next connect.
 
 These come from the failures that preceded this design (the history is in [research/](research/)):
 
-1. Never write outside memory you own; state is published through `hb_shared` behind a magic guard.
-2. Patches are applied only after the surrounding stock bytes match, and otherwise leave everything alone
-   (`btlog.c` is a single aligned store into a vtable data slot).
+1. Validate the existing state and expose it through a versioned query result.
+2. Chain the existing resident entry and trace callback without installing Home or Bluetooth hooks.
 3. Control frames are exactly 11 bytes; an extra byte desynchronises the next frame.
 4. No Bluetooth work in the touch path. Touch handlers record intent.
 5. A return code is not an acknowledgement. The page shows what the AirPods report back.
 6. One bounded open per link; a failure backs off and eventually waits for the user.
 7. Bluetooth audio must survive everything. If music stops, that is a bug.
 
-`btlog.c` is a flight recorder: it copies every record the stack logs (and our own breadcrumbs) into a ring in
+The dormant `btlog.c` is a flight recorder: it copies every record the stack logs (and our own breadcrumbs) into a ring in
 RAM that `tools/btlog.py` reads over USB while the device keeps running, which replaced guessing and rebooting.
-It can be switched off by creating `/Apps/Data/btlog.off` on the iPod. `did_spoof.c` can present the nano to the
-AirPods with Apple's Bluetooth-SIG vendor id (as LibrePods does); it made no difference for what the page uses,
-so it is **off** unless `/Apps/Data/did.on` exists.
+When installed by a resident, it can be switched off by creating `/Apps/Data/btlog.off` on the iPod. The dormant
+`did_spoof.c` can present the nano to the AirPods with Apple's Bluetooth-SIG vendor id (as LibrePods does);
+it is **off** unless `/Apps/Data/did.on` exists. The current bridge installs neither.
 
-## Changes to NanoApps
+## Extension and NanoApps changes
 
-`integration/nanoapps-aap.patch` (against the commit pinned in `install.sh`) makes five small changes:
+The bridge in `integration/aap_extension.c` calls the resident entry first. For either known compatible legacy
+layout, it wraps `hb_shared.trace` to answer the AirPods service ID and forwards unknown queries and ordinary
+trace events. Unknown or incompatible layouts are left untouched; no transport is started. This query chaining
+has only synthetic emulator coverage, not a demonstration of real Themer or Layouts compatibility.
 
-- `sdk/hb_shared.h`: two fields appended to the resident/app shared block (`aap_magic`, `aap_state`). The block's
-  version is unchanged, so other apps ignore them.
-- `system/silver_resident/silver_resident.c` and `Makefile`: call `hb_aap_init()` at start and `hb_aap_poll()`
-  from the dispatch hook; build the new modules; install the flight recorder and the Device-ID hook once per boot.
-- `system/silver_resident/compat_fixes.h`: declarations for the new modules.
-- `sdk/hb_lv_surface.c`: an opt-in (`HB_LV_BACKBUF`) cached back buffer and a fast RGB565 presenter, described
-  below. Other apps do not enable it and draw as before (the patch also reads a timer around the first refresh).
-
-The new files are in `integration/` (`*.c`, `aes128.h`, `hb_aap_shared.h`), and `install.sh` copies them in.
+The patch `integration/nanoapps-aap.patch` changes only `sdk/hb_lv_surface.c` for an opt-in LVGL back buffer,
+first-refresh timing, and RGB565 presentation. It does not patch `system/silver_resident` or change the shared
+resident layout. The build can compose an offline candidate from a supplied resident slot, but intentionally does
+not publish it until device compatibility and recovery are validated.
 
 ## Making the page fast
 

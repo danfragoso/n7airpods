@@ -11,13 +11,21 @@ Conversation Awareness and more, in an iOS-style page on a 2012 iPod nano.
 ![iPod nano 7G](https://img.shields.io/badge/iPod%20nano-7th%20gen%20%C2%B7%20fw%201.1.2-lightgrey)
 ![status experimental](https://img.shields.io/badge/status-experimental-orange)
 
-It is an app for [NanoApps](https://github.com/nfzerox/NanoApps), plus a few resident modules that speak Apple's
-AirPods control protocol (AAP) over the nano's own Bluetooth. Nothing runs on the AirPods and nothing is needed
-from an iPhone.
+It is an app for [NanoApps](https://github.com/nfzerox/NanoApps), with an experimental relocatable resident bridge
+for an existing AirPods control protocol (AAP) service. Nothing runs on the AirPods and nothing is needed from an
+iPhone.
 
-> **Experimental.** This patches the nano's Bluetooth handling at run time and replaces NanoApps' resident. It has
-> been tested on one iPod nano and one pair of AirPods, and during development it crashed the nano more than once
-> before the design settled. Read [Install](#install) before you start. This project is not affiliated with Apple.
+> **Experimental.** The bridge chains the existing resident entry and can expose a compatible legacy AirPods
+> service without starting a second transport. It cannot currently add AirPods support to a resident without that
+> service. Bridge publication and both installation orders have not been validated on hardware. The installer
+> therefore builds only and makes no device changes. Read
+> [Install](#install) before using it. This project is not affiliated with Apple.
+>
+> A Layouts hardware test booted with Themer, but the previously installed
+> AirPods app used an incompatible shared-memory layout and did not show its
+> connection. On a subsequent test, the current query-based app and matching
+> resident displayed the connection and played audio. This covers one device
+> and install order; updating the app alone is not sufficient.
 
 ## What it does
 
@@ -67,37 +75,46 @@ nano in its Bluetooth settings.
 ```sh
 git clone https://github.com/danfragoso/n7airpods.git
 cd n7airpods
-./install.sh --build-only     # optional first run: builds everything, writes nothing to the iPod
-./install.sh                  # builds, then installs the resident (the iPod restarts), then the app
+./install.sh --build-only     # builds app + extension; writes nothing to the iPod
 ```
 
-`install.sh` downloads NanoApps at the exact release commit this project targets (`da072f0`), applies
-[a small patch](integration/nanoapps-aap.patch), adds the resident modules and the app, and builds with NanoApps'
-own `./start`. The first run is slow: NanoApps installs missing build tools and compiles LVGL from scratch.
-Keep the iPod connected by USB until it says **Done**, then unplug it.
+`install.sh` uses NanoApps commit `da072f0`, applies the app's optional LVGL performance patch, and builds both
+`aap_ctl.hbapp` and `aap_extension.hbapp`. The first run may install build dependencies and compile LVGL.
+**It does not install, reboot, or otherwise write to a connected device.** For offline inspection only, provide a
+resident slot copied from the device and a new output path:
 
-What it changes on the iPod: it replaces NanoApps' **resident** (the program NanoApps keeps loaded) with a patched
-one, and adds `Apps/AirPods.nanoapp`. NanoApps keeps a backup of what it replaces in
-`.nanoapps/build/install-backups`.
+```sh
+./install.sh --compose-resident /path/to/resident.hbapp \
+  --composition-output /path/to/aap-resident-candidate.hbapp
+```
+
+The composition preserves the resident's image and version and adds the extension with an entry-chain relocation.
+The output must be a new path on a filesystem that supports hard links. It is not hardware-validated and must not
+be published to the device yet: recovery, reliable resident identification, and compatibility remain unresolved.
 
 Options: `--nanoapps DIR` (use another NanoApps checkout), `--no-apple-art` (leave out Apple's pictures, see
-[docs/ASSETS.md](docs/ASSETS.md)), `--yes` (do not ask before writing to the iPod).
+[docs/ASSETS.md](docs/ASSETS.md)). `--compose-resident FILE` requires `--composition-output FILE` and performs no
+device I/O. The old `--restore-stock` and `--yes` options are intentionally removed: neither should replace or
+overwrite an unknown resident.
 
 ### Prebuilt files
 
-Each [release](../../releases) has `n7airpods-<version>-prebuilt.zip` with `Apps/AirPods.nanoapp` and
-`Library/resident.hbapp` (the same layout as NanoApps' own disk ZIP) and a `SHA256SUMS` file. They are built from the
-tagged source by the same recipe as `install.sh`. **`install.sh` is the tested way to install.** Copying the two
-files onto the iPod by hand follows how NanoApps documents adding apps, but I have not tried replacing the
-resident that way: NanoApps' installer replaces it, restarts the iPod and checks the version, and a plain file copy
-may not take effect.
+Run `python3 tools/package_airpods_release.py` to create:
+
+- `build/packages/AirPods-G7.zip`: user ZIP containing `AirPods-G7/Apps/` and
+  `AirPods-G7/Data/`, with `AirPods.nanoapp` but no resident or existing user data.
+- `build/packages/AirPods-G7-source.zip`: cleaned developer and AI source package,
+  including [AGENTS.md](AGENTS.md).
+
+The ZIPs do not install a resident or replace `Library/resident.hbapp`. Do not install an older ZIP that
+contains a full resident over a Themer- or Layouts-modified resident.
 
 ### Updating and removing
 
-- **Update**: `git pull`, then `./install.sh` again.
+- **Update**: `git pull`, then `./install.sh --build-only` again.
 - **Remove the app**: delete `Apps/AirPods.nanoapp` from the iPod's disk.
-- **Put NanoApps' own resident back**: `./install.sh --restore-stock` (the same installer path, from an unpatched
-  checkout). The AirPods app then shows "Resident update needed" until you install it again.
+- **Resident recovery**: do not use an older `--restore-stock` installer. Preserve the existing resident and its
+  backup; a recovery workflow must identify and restore the exact prior image.
 
 ## Using it
 
@@ -117,11 +134,10 @@ Unplug, and they reconnect.
 |---|---|
 | "Connect Your AirPods" although they are connected | The page needs the normal audio link first. Check Bluetooth settings, put the AirPods in and reconnect, then tap **Try Again**. |
 | "Connecting..." does not go away | Tap **Try Again**. After three failed attempts the resident waits until the link changes or you retry. Taking the AirPods out and in again, or reconnecting, restarts it. |
-| "Resident update needed" | The app is installed but the resident is not the patched one. Run `./install.sh` again. |
+| "Resident update needed" | The AirPods service is not available in the active resident chain. The current installer builds only; do not install an older full-resident ZIP over a modified resident. |
 | A switch snaps back with "Could not reach the AirPods" | The change could not be sent. Wait for the connection and try again. |
 | The switches do not reflect a change you made on your iPhone | The AirPods only announce their settings when they connect; nothing tells the nano about later changes. Reconnect to refresh. |
 | Case battery is dimmed or shows "-" | The case only advertises while its lid is open or it is charging; the page keeps the last level it saw. |
-| `install.sh`: "no iPod found" | Connect the iPod, wake it, and use a direct USB port. For "Input/output error" see NanoApps' README (`./start fsck`). |
 | Something else | Read the device's log: in `.nanoapps`, run `./start trace 200`. The Bluetooth flight recorder is read with `python3 tools/btlog.py` (see [tools/README.md](tools/README.md)). Open an issue with what you see. |
 
 For debugging, the resident looks for two optional marker files at the path `/Apps/Data/` on the iPod:
@@ -132,7 +148,7 @@ switch on a device.
 ## Build, test, hack
 
 ```sh
-./install.sh --build-only          # patched NanoApps checkout in .nanoapps, app + resident built
+./install.sh --build-only          # app + relocatable extension built; no device writes
 tools/run_host_tests.sh            # AES and BLE parser unit tests, no iPod needed
 tools/ui_preview/                  # render the page on the desktop (see tools/README.md)
 ```
@@ -140,7 +156,7 @@ tools/ui_preview/                  # render the page on the desktop (see tools/R
 | Folder | |
 |---|---|
 | `app/aap_ctl/` | the app: the page (`aap_ui.c`), the model table, generated icons, fonts and pictures |
-| `integration/` | the resident modules and the NanoApps patch ([README](integration/README.md)) |
+| `integration/` | the relocatable resident extension and the LVGL patch ([README](integration/README.md)) |
 | `docs/` | [how it works](docs/ARCHITECTURE.md), [the AAP protocol notes](docs/PROTOCOL.md), [artwork](docs/ASSETS.md), and the [research log](docs/research/README.md) |
 | `tools/` | tests, the desktop preview, asset generators, the flight-recorder reader |
 | `research/` | the reverse-engineering phase: firmware scripts and early probes. Historical, and some of it crashed the iPod |

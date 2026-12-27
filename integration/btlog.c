@@ -7,9 +7,9 @@
  * taps that method before the filter and keeps the records in a ring we can read over USB
  * (`start peek`) while the device keeps running, so a single test session answers many questions.
  *
- * Observation only. The stock logger still runs afterwards with the original arguments, so
- * behaviour is unchanged. One aligned 32-bit store into a vtable DATA slot is the whole patch;
- * no code bytes are touched.
+ * Observation only. The prior logger method remains the tail-call target with the original
+ * arguments, so its behavior is preserved. One aligned 32-bit store into a vtable DATA slot
+ * is the whole logger patch; no code bytes are touched.
  *
  *   logger object: constructed by FUN_08010668 (corpus; RAM 0x08010268), vtable 0x087eaa54
  *   slot +8      : void log(this, module, file, func, line, level, fmt, ...)   RAM 0x082bff0c
@@ -31,7 +31,7 @@
 #include "hb_sdk.h"
 #include "hb_heap.h"
 #include "hb_silver_uitask.h"
-#include "compat_fixes.h"
+#include "aap_extension.h"
 #include <string.h>
 
 /* LE advertisement tap. The stack's LE central calls one handler per received advertisement:
@@ -39,7 +39,7 @@
  * rpt+0x12 = RSSI (signed byte), rpt+0x14 = raw data length (u32), rpt+0x18 = the raw advertising
  * bytes, inline. (Read off FUN_082d42e8, which copies exactly that into the ad-data object the
  * handler then logs as "Found device ... with ad data".) The handler only runs while the LE module
- * scans, which the stock stack does during the heart-rate-monitor search. Read-only: the original
+ * scans, which the stock stack does during the heart-rate-monitor search. Read-only: the previous
  * handler always runs afterwards with the original arguments. */
 #define BTL_LEADV_FN     0x08438f18u
 #define BTL_LEADV_NSTOCK 8
@@ -48,7 +48,6 @@ static uint8_t s_leadv_tramp[32] __attribute__((aligned(8)));
 static uint32_t s_leadv_seen[64];
 
 #define BTL_SLOT_ADDR    0x087eaa5cu   /* logger vtable (0x087eaa54) + 8                      */
-#define BTL_SLOT_STOCK   0x082bff0du   /* BT logger method, Thumb                             */
 #define BTL_OFF_PATH     "/Apps/Data/btlog.off"
 #define BTL_REPORT_OFF   0x14cu        /* boot report: ring block address (the one free word:
                                         * launch log ends at 0x14c; 0x170+ belong to disk_bootstrap) */
@@ -56,8 +55,6 @@ static uint32_t s_leadv_seen[64];
 #define BTL_VERSION      2u
 #define BTL_REC_BYTES    48u
 #define BTL_HDR_BYTES    32u
-#define BTL_HEAP_LO      0x08d00000u   /* a stale slot left by an earlier boot lives in here  */
-#define BTL_HEAP_HI      0x09600000u
 #define BTL_CNT_SLOTS    1024u         /* per-call-site flood counters                        */
 
 typedef struct {
@@ -73,6 +70,7 @@ typedef struct {
 
 static btl_hdr_t *s_hdr;
 static uint16_t   s_cnt[BTL_CNT_SLOTS];
+uint32_t          aap_previous_logger;
 
 #define BTL_IN_DRAM(p) ((uint32_t)(p) >= 0x08000000u && (uint32_t)(p) < 0x0c000000u)
 
@@ -208,26 +206,27 @@ static void btl_leadv_hook(void *self, void *dev, int type, void *rpt)
     s_leadv_orig(self, dev, type, rpt);        /* the stock handler, unchanged */
 }
 
-/* The entry must hold the stock bytes, or the absolute jump a previous boot left behind in DRAM
- * (ldr.w pc,[pc,#0]); the SDK helper rebuilds its trampoline from the stock bytes either way. */
+static void btl_prepare_leadv(void *previous, int chained, void *context)
+{
+    (void)chained;
+    (void)context;
+    s_leadv_orig = (leadv_fn)previous;
+}
+
+/* Chain a compatible absolute hook in place; refuse unknown prologues rather than replace them. */
 static int btl_leadv_install(void)
 {
-    const uint8_t *p = (const uint8_t *)BTL_LEADV_FN;
-    int stock = memcmp(p, BTL_LEADV_STOCK, BTL_LEADV_NSTOCK) == 0;
-    int stale = p[0] == 0xdf && p[1] == 0xf8 && p[2] == 0x00 && p[3] == 0xf0;
-    if (!stock && !stale) return 0;
     memset(s_leadv_seen, 0, sizeof s_leadv_seen);
-    s_leadv_orig = (leadv_fn)((uintptr_t)s_leadv_tramp | 1u);   /* valid before the entry is aimed at us */
-    void *t = hb_silver_patch_function_abs_stock(BTL_LEADV_FN, (void *)(uintptr_t)&btl_leadv_hook,
-                                                 s_leadv_tramp, BTL_LEADV_STOCK, BTL_LEADV_NSTOCK);
-    return t != 0;
+    return aap_chain_function_abs(BTL_LEADV_FN, (void *)(uintptr_t)&btl_leadv_hook,
+                                  s_leadv_tramp, BTL_LEADV_STOCK, BTL_LEADV_NSTOCK,
+                                  btl_prepare_leadv, 0);
 }
 
 /* ---- observation taps on the stack's LE scan API (arguments and results go to the timeline) ----
  *   LeCentral::startScan(this, session, UUIDs*, allowDuplicates, flag)  FUN_0843ae00  RAM 0x0843aa00
  *   LeCentral::stopScan(this, session)                                  (no corpus entry)  0x0843aef8
  *   registerApplicationSession(const char *name, uint32_t *handleOut)   FUN_080249a4  RAM 0x080245a4
- * Each keeps its stock 8-byte prologue in a trampoline; the originals always run, unchanged. */
+ * Stock prologues use trampolines; compatible existing absolute-jump hooks are tail-chained. */
 typedef uint32_t (*tap_fn)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
 #define BTL_TAP_N 3
 static const uint32_t s_tap_addr[BTL_TAP_N] = { 0x0843aa00u, 0x0843aef8u, 0x080245a4u };
@@ -238,6 +237,12 @@ static const uint8_t s_tap_stock[BTL_TAP_N][8] = {
 };
 static uint8_t s_tap_tramp[BTL_TAP_N][32] __attribute__((aligned(8)));
 static tap_fn s_tap_orig[BTL_TAP_N];
+
+static void btl_prepare_tap(void *previous, int chained, void *context)
+{
+    (void)chained;
+    *(tap_fn *)context = (tap_fn)previous;
+}
 
 static inline uint32_t tap_rd(uint32_t addr)       /* aligned word read from DRAM, 0 if out of range */
 {
@@ -281,19 +286,16 @@ static int btl_taps_install(void)
     static void *const hooks[BTL_TAP_N] = { (void *)&btl_tap_start, (void *)&btl_tap_stop, (void *)&btl_tap_reg };
     int ok = 0;
     for (int i = 0; i < BTL_TAP_N; i++) {
-        const uint8_t *p = (const uint8_t *)s_tap_addr[i];
-        int stock = memcmp(p, s_tap_stock[i], 8) == 0;
-        int stale = p[0] == 0xdf && p[1] == 0xf8 && p[2] == 0x00 && p[3] == 0xf0;
-        if (!stock && !stale) continue;
-        s_tap_orig[i] = (tap_fn)((uintptr_t)s_tap_tramp[i] | 1u);
-        if (hb_silver_patch_function_abs_stock(s_tap_addr[i], hooks[i], s_tap_tramp[i], s_tap_stock[i], 8))
+        if (aap_chain_function_abs(s_tap_addr[i], hooks[i], s_tap_tramp[i],
+                                   s_tap_stock[i], 8, btl_prepare_tap, &s_tap_orig[i])) {
             ok |= 1 << i;
+        }
     }
     return ok;
 }
 
 /* Installed in the logger's vtable slot. Saves the argument registers, records, restores them
- * and tail-jumps to the stock method, so the original sees exactly the call it always saw. */
+ * and tail-jumps to the previous method, so it sees exactly the call it always saw. */
 __attribute__((naked, used, noinline, section(".text.hook")))
 void btl_wrapper(void)
 {
@@ -303,9 +305,10 @@ void btl_wrapper(void)
         "bl     btl_record           \n"
         "pop    {r0-r3, r4, lr}      \n"
         "ldr.w  r12, 1f              \n"
+        "ldr.w  r12, [r12]           \n"
         "bx     r12                  \n"
         ".balign 4                   \n"
-        "1: .word 0x082bff0d         \n");
+        "1: .word aap_previous_logger\n");
 }
 
 /* 0 installed, 1 opted out, 2 slot mismatch, 3 no memory, 4 already installed */
@@ -314,11 +317,11 @@ int btlog_install(void)
     if (s_hdr) return 4;
     if (hb_fs_exists(BTL_OFF_PATH)) return 1;
 
-    /* The slot must hold the stock method, or a wrapper a previous boot left behind in DRAM
-     * (a Thumb pointer into the OS heap). Anything else is not the layout this was built for. */
+    /* Preserve an existing compatible logger wrapper by tail-chaining its method pointer. */
     uint32_t cur = *(volatile uint32_t *)BTL_SLOT_ADDR;
-    int stale = (cur & 1u) && cur >= BTL_HEAP_LO && cur < BTL_HEAP_HI;
-    if (cur != BTL_SLOT_STOCK && !stale) return 2;
+    if (!(cur & 1u) || !BTL_IN_DRAM(cur & ~1u) ||
+        cur == (((uint32_t)(uintptr_t)&btl_wrapper) | 1u))
+        return 2;
 
     uint32_t bytes = 128u * 1024u;
     uint8_t *raw = (uint8_t *)hb_os_alloc(bytes + 32u);
@@ -334,6 +337,8 @@ int btlog_install(void)
     s_hdr = h;                       /* the recorder only runs once this is set */
     __asm__ volatile("dsb sy" : : : "memory");
 
+    aap_previous_logger = cur;
+    __sync_synchronize();
     *(volatile uint32_t *)BTL_SLOT_ADDR = (uint32_t)(uintptr_t)&btl_wrapper | 1u;
     __asm__ volatile("dsb sy" : : : "memory");
     h->hooked = 1;

@@ -1,0 +1,71 @@
+# AirPods engineering context
+
+Read this file and [integration/README.md](integration/README.md) before changing
+the app, resident bridge, composer, or installer.
+
+## Boundaries
+
+- The app is `app/aap_ctl/`; its source folder identity is `aap_ctl`, display
+  name `AirPods`, bundle ID `org.nanoapps.aap_ctl`, and package folder
+  `AirPods.nanoapp`.
+- The app reads a versioned resident service through `aap_resident_transport`.
+  It must not assume that an absent service means a transport will start.
+- A hardware test used an older AirPods app compiled against a snapshot-first
+  shared layout with a newer AirPods-first resident; its transport lookup
+  returned null in ARM emulation and the device app did not show its
+  connection. The current query-based app and a resident that answers its
+  service query passed ARM emulation and one hardware test: the user confirmed
+  app connection, audio, Layouts ordering and the existing theme. This does not
+  verify other install orders, all AirPods controls, or automatic injection.
+- `integration/aap_extension.c` is an experimental relocatable bridge for an
+  existing legacy AAP transport. It chains the original resident entry, finds
+  exactly one compatible shared block, refuses unknown layouts and existing
+  services, wraps `hb_shared.trace` with compare-and-swap, and forwards
+  ordinary trace events.
+- The bridge does not start a second transport or patch Bluetooth instructions.
+- The Themer source is unavailable and takes priority. Layouts and AirPods must
+  preserve existing Home, shared-state, service, and resident entry behavior.
+  Independent injection chains must share resident identity and hook checks,
+  never replace the resident wholesale.
+- The first-run and hardware publication paths are disabled. Offline composition
+  does not prove resident identity, Themer compatibility, Layouts coexistence,
+  reboot safety, or recovery.
+
+## Persistent data and markers
+
+- The app's primary state is resident-owned AAP transport state, not a private
+  app directory.
+- Optional resident markers are `/Apps/Data/btlog.off` and
+  `/Apps/Data/did.on`. Neither marker belongs in a release ZIP by default.
+- Preserve existing app folders and `/Data`; the user package contains only app
+  files and an empty Data directory.
+
+## Build and tests
+
+- `./install.sh --build-only` overlays and builds app plus resident extension
+  in `.nanoapps`; it makes no iPod writes.
+- `python3 tools/test_compose_resident_extension.py` tests offline composition
+  without Unicorn.
+- `tools/run_host_tests.sh` runs host protocol and parser tests.
+- Emulator bridge tests need the pinned NanoApps checkout and Unicorn:
+  `AAP_EXTENSION_BUILD=/path/to/apps/aap_extension/build python3 -m unittest tools.test_aap_extension_emulator`.
+- Cross-project Layouts/Themer emulation is run from the NanoApps checkout:
+  `AAP_EXTENSION_BUILD=/path/to/aap_extension/build python3 -m unittest
+  test_layouts_airpods_integration`. It verifies distinct app identities,
+  resident hook ownership, and Layouts/AirPods composition in both orders.
+  It does not verify the original closed-source Themer on hardware.
+- Offline composition tests: build with `./install.sh --build-only`, compose
+  only to a new local path, and retain the exact base resident and output.
+- Do not present build-only or emulator success as device-install readiness.
+
+## Release and compatibility rules
+
+- `python3 tools/package_airpods_release.py` builds `build/packages/AirPods-G7.zip`
+  and `build/packages/AirPods-G7-source.zip`.
+- The user ZIP contains `AirPods-G7/Apps/` and `AirPods-G7/Data/`, no resident,
+  and no existing user data.
+- The source ZIP is for developers and AI tools. Exclude `.git`, `.nanoapps`,
+  backup directories, build outputs, compiler caches, and binary blobs.
+- Keep resident recovery explicit and checked. No broad replacement, no
+  `--restore-stock`, and no first-run write are permitted without an identified,
+  recoverable resident and hardware validation.
