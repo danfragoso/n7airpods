@@ -1,57 +1,66 @@
 #!/usr/bin/env bash
-# install.sh - add the AirPods app to an iPod nano 7G that runs NanoApps.
-#
-#   ./install.sh                 build the app and relocatable resident extension; never writes to a device
-#   ./install.sh --build-only    same as above (explicitly build only)
-#   ./install.sh --compose-resident BASE --composition-output OUT
-#                                also compose a local resident image for offline inspection
-#
-# What it does, in order:
-#   1. gets NanoApps (github.com/nfzerox/NanoApps) at the exact commit this project was made against
-#   2. applies integration/nanoapps-aap.patch and adds the relocatable extension and app sources
-#   3. builds the app and a separate relocatable extension with NanoApps' own ./start
-#   4. does not publish to a device: a device-specific resident composition and recovery test are required
-#
-# Options:
-#   --nanoapps DIR   use DIR for the NanoApps checkout (default: ./.nanoapps, created if missing)
-#   --compose-resident FILE   exact checksummed resident slot to extend (offline only)
-#   --composition-output FILE   new path for the composed image; must not already exist
-#   --no-apple-art   build without Apple's AirPods pictures and icon art (the page draws generic stand-ins)
-#   -h, --help       this text
+# ./install.sh                 download, verify and unpack the prebuilt files for manual copying
+# ./install.sh --from-source   build and install via USB (macOS/Linux)
+# ./install.sh --build-only    build locally without writing to the iPod
+# ./install.sh --restore-stock reinstall the unpatched NanoApps resident
+# --nanoapps DIR               choose a source checkout (implies --from-source)
+# --no-apple-art               omit Apple artwork (implies --from-source)
+# --yes                        skip USB install confirmation
+# -h, --help                   show this help
 set -euo pipefail
 
+VERSION=0.1.2
+PREBUILT_SHA256=c890d488be067134b4fc2e84650c4b0505e2a37781d1be088dfbb7c6685bce6e
+SOURCE=0
 NANOAPPS_REPO="https://github.com/nfzerox/NanoApps.git"
-NANOAPPS_COMMIT="da072f0159c5c1af324c8a679cc618624fa9007a"    # NanoApps release build
+NANOAPPS_COMMIT="31946cd88c9f54d0fd9f0f5517c1e78a2f99138e"    # NanoApps release build
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-WORK="$HERE/.nanoapps"
-COMPOSE_BASE=""
-COMPOSE_OUTPUT=""
+WORK="$HERE/.nanoapps-upstream"
+BUILD_ONLY=0
+ASSUME_YES=0
+RESTORE=0
 
 say()  { printf '\033[1m==> %s\033[0m\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
 die()  { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "'$1' is required but not installed"; }
 
-usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --nanoapps)      [ $# -ge 2 ] || die "--nanoapps needs a directory"; WORK="$2"; shift 2 ;;
-        --compose-resident) [ $# -ge 2 ] || die "--compose-resident needs a base resident file"; COMPOSE_BASE="$2"; shift 2 ;;
-        --composition-output) [ $# -ge 2 ] || die "--composition-output needs a destination"; COMPOSE_OUTPUT="$2"; shift 2 ;;
-        --build-only)    shift ;;
-        --no-apple-art)  export APPLE_ART=0; shift ;;
+        --from-source)   SOURCE=1; shift ;;
+        --nanoapps)      SOURCE=1; [ $# -ge 2 ] || die "--nanoapps needs a directory"; WORK="$2"; shift 2 ;;
+        --build-only)    BUILD_ONLY=1; shift ;;
+        --restore-stock) RESTORE=1; shift ;;
+        --no-apple-art)  SOURCE=1; export APPLE_ART=0; shift ;;
+        --yes|-y)        ASSUME_YES=1; shift ;;
         -h|--help)       usage; exit 0 ;;
         *)               die "unknown option: $1 (try --help)" ;;
     esac
 done
 
-if [ -n "$COMPOSE_BASE" ] && [ -z "$COMPOSE_OUTPUT" ]; then
-    die "--compose-resident requires --composition-output"
-fi
-if [ -z "$COMPOSE_BASE" ] && [ -n "$COMPOSE_OUTPUT" ]; then
-    die "--composition-output requires --compose-resident"
+if [ "$SOURCE$BUILD_ONLY$RESTORE" = 000 ]; then
+    need curl
+    need unzip
+    name="n7airpods-$VERSION-prebuilt.zip"
+    mkdir -p "$HERE/build"
+    dest="$(mktemp -d "$HERE/build/n7airpods-$VERSION.XXXXXX")"
+    say "Downloading $name"
+    curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 \
+        "https://github.com/danfragoso/n7airpods/releases/download/v$VERSION/$name" -o "$dest/$name"
+    if command -v shasum >/dev/null; then
+        digest="$(shasum -a 256 < "$dest/$name")"
+    else
+        need sha256sum
+        digest="$(sha256sum < "$dest/$name")"
+    fi
+    [ "${digest%% *}" = "$PREBUILT_SHA256" ] || die "Prebuilt checksum mismatch. Do not install."
+    unzip -q "$dest/$name" -d "$dest"
+    say "Verified and unpacked in $dest. Nothing written to the iPod."
+    cat "$dest/READ-ME-FIRST.txt"
+    exit 0
 fi
 
 need git
@@ -79,7 +88,8 @@ checkout() {   # checkout DIR
     fi
 }
 
-patch_file="$HERE/integration/nanoapps-aap.patch"
+upstream_sources="$HERE/integration/upstream"
+patch_file="$upstream_sources/nanoapps-aap.patch"
 
 patched() { git -C "$1" apply --reverse --check "$patch_file" >/dev/null 2>&1; }
 
@@ -89,28 +99,48 @@ overlay() {    # overlay DIR: patch + new files + the app
         note "NanoApps patch already applied"
     elif git -C "$dir" apply --check "$patch_file" 2>/dev/null; then
         git -C "$dir" apply "$patch_file"
-        note "applied integration/nanoapps-aap.patch"
+        note "applied integration/upstream/nanoapps-aap.patch"
     else
-        die "integration/nanoapps-aap.patch does not apply to $dir (files already edited by hand?).
+        die "integration/upstream/nanoapps-aap.patch does not apply to $dir.
        No files were reset. Use a clean checkout: --nanoapps <new directory>"
     fi
-    mkdir -p "$dir/apps/aap_extension"
-    for f in aap_extension.c aap_extension.h aap_transport.c aap_le.c aes128.c aes128.h btlog.c did_spoof.c; do
-        cp "$HERE/integration/$f" "$dir/apps/aap_extension/$f"
+    for f in aap_le.c aap_transport.c aes128.c aes128.h btlog.c did_spoof.c; do
+        cp "$upstream_sources/$f" "$dir/system/silver_resident/$f"
     done
-    cp "$HERE/integration/hb_aap_shared.h" "$dir/sdk/hb_aap_shared.h"
-    cp "$HERE/integration/hb_extension.h" "$dir/sdk/hb_extension.h"
-    cp "$HERE/integration/aap_extension.mk" "$dir/apps/aap_extension/Makefile"
-    note "copied the relocatable resident extension"
+    cp "$upstream_sources/hb_aap_shared.h" "$dir/sdk/hb_aap_shared.h"
+    note "copied the resident modules"
     mkdir -p "$dir/apps/aap_ctl"
     if command -v rsync >/dev/null 2>&1; then
         rsync -a --exclude build "$HERE/app/aap_ctl/" "$dir/apps/aap_ctl/"
     else
         (cd "$HERE/app/aap_ctl" && tar cf - .) | (cd "$dir/apps/aap_ctl" && tar xf -)
     fi
+    cp "$upstream_sources/aap_ctl.c" "$dir/apps/aap_ctl/aap_ctl.c"
     if [ "${APPLE_ART:-1}" = 0 ]; then rm -f "$dir/apps/aap_ctl/icon_art.png"; note "left out Apple's artwork (--no-apple-art)"; fi
     note "copied the app (apps/aap_ctl)"
 }
+
+confirm() {    # confirm "what is about to happen"
+    [ "$ASSUME_YES" = 1 ] && return 0
+    printf '\n%s\nContinue? [y/N] ' "$1"
+    read -r ans
+    case "$ans" in y|Y|yes|YES) return 0 ;; *) echo "Cancelled. Nothing was written to the iPod."; exit 1 ;; esac
+}
+
+# --- restore the stock resident -------------------------------------------------------------------------
+if [ "$RESTORE" = 1 ]; then
+    STOCK="${WORK}-stock"
+    say "Preparing an unpatched NanoApps checkout in $STOCK"
+    checkout "$STOCK"
+    patched "$STOCK" && die "$STOCK has the AirPods patch applied; use a clean directory"
+    confirm "This replaces the resident on the connected iPod nano with NanoApps' own, and restarts the iPod.
+The AirPods app will then show 'Resident update needed' until you install it again; delete
+Apps/AirPods.nanoapp from the iPod's disk to remove it."
+    say "Installing the stock resident"
+    (cd "$STOCK" && ./start install --resident-only)
+    say "Done. The iPod runs NanoApps' own resident again."
+    exit 0
+fi
 
 # --- build ------------------------------------------------------------------------------------------------
 checkout "$WORK"
@@ -119,28 +149,43 @@ overlay "$WORK"
 
 say "Building the app"
 (cd "$WORK" && ./start build aap_ctl)
-say "Building the AirPods resident extension"
-make -s -C "$WORK/apps/aap_extension"
+say "Building the resident"
+make -s -C "$WORK/system/silver_resident"
 
 app_bin="$WORK/apps/aap_ctl/build/aap_ctl.hbapp"
-ext_bin="$WORK/apps/aap_extension/build/aap_extension.hbapp"
+res_bin="$WORK/system/silver_resident/build/silver_resident.hbapp"
 [ -f "$app_bin" ] || die "the app did not build ($app_bin missing)"
-[ -f "$ext_bin" ] || die "the extension did not build ($ext_bin missing)"
+[ -f "$res_bin" ] || die "the resident did not build ($res_bin missing)"
 sum() { if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | cut -c1-16; else sha256sum "$1" | cut -c1-16; fi; }
 note "app      $(wc -c < "$app_bin" | tr -d ' ') bytes  sha256 $(sum "$app_bin")...  $app_bin"
-note "extension $(wc -c < "$ext_bin" | tr -d ' ') bytes  sha256 $(sum "$ext_bin")...  $ext_bin"
+note "resident $(wc -c < "$res_bin" | tr -d ' ') bytes  sha256 $(sum "$res_bin")...  $res_bin"
 
-if [ -n "$COMPOSE_BASE" ]; then
-    [ ! -e "$COMPOSE_OUTPUT" ] || die "composition output already exists: $COMPOSE_OUTPUT"
-    python3 "$HERE/tools/compose_resident_extension.py" \
-        --nanoapps "$WORK" \
-        --base-resident "$COMPOSE_BASE" \
-        --extension "$ext_bin" \
-        --extension-elf "$WORK/apps/aap_extension/build/aap_extension.reloc.elf" \
-        --output "$COMPOSE_OUTPUT"
-    note "composed resident is an offline candidate only; it has not been installed"
+if [ "$BUILD_ONLY" = 1 ]; then
+    say "Build finished. Nothing was written to the iPod."
+    exit 0
 fi
 
-say "Build finished. Nothing was written to the iPod."
-note "The experimental bridge chains the existing resident entry and reuses a compatible legacy AirPods service."
-note "Device composition/publication remains disabled until compatibility and recovery are validated on-device."
+# Fail before changing the resident if app packaging dependencies are broken.
+(cd "$WORK" && python3 tools/build_apps.py --help >/dev/null) ||
+    die "Cannot load the NanoApps packager. Run ./install.sh for the prebuilt files."
+# --- install ----------------------------------------------------------------------------------------------
+confirm "This writes to the connected iPod nano 7G: it replaces NanoApps' resident with the patched one,
+installs the AirPods app, and restarts the iPod (twice). NanoApps keeps a backup of what it replaces in
+$WORK/build/install-backups. Keep the iPod connected until both steps are done."
+
+say "Installing the patched resident (the iPod restarts)"
+(cd "$WORK" && ./start install --resident-only)
+
+say "Installing the AirPods app"
+sleep 8        # the iPod has to come back from its restart and show up on USB again
+ok=0
+for attempt in 1 2 3 4 5 6; do
+    if (cd "$WORK" && ./start install aap_ctl); then ok=1; break; fi
+    note "attempt $attempt failed (the iPod may still be restarting); waiting..."
+    sleep 6
+done
+[ "$ok" = 1 ] || die "the app did not install. The resident is already updated; run ./install.sh --from-source again."
+
+say "Done."
+note "On the iPod: pair your AirPods in Settings if you have not, connect them, then open the AirPods app."
+note "If something looks wrong, see the Troubleshooting section of the README."

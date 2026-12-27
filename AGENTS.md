@@ -27,9 +27,10 @@ the app, resident bridge, composer, or installer.
   preserve existing Home, shared-state, service, and resident entry behavior.
   Independent injection chains must share resident identity and hook checks,
   never replace the resident wholesale.
-- The first-run and hardware publication paths are disabled. Offline composition
-  does not prove resident identity, Themer compatibility, Layouts coexistence,
-  reboot safety, or recovery.
+- The extension's hardware publication path is disabled. Upstream's separate
+  installer can replace the resident and does not contain the stock-path
+  volume fix. Offline composition does not prove resident identity, Themer
+  compatibility, Layouts coexistence, reboot safety, or recovery.
 
 ## Persistent data and markers
 
@@ -42,8 +43,10 @@ the app, resident bridge, composer, or installer.
 
 ## Build and tests
 
-- `./install.sh --build-only` overlays and builds app plus resident extension
+- `./install-extension.sh --build-only` overlays and builds app plus resident extension
   in `.nanoapps`; it makes no iPod writes.
+- `./install.sh --build-only` builds upstream's matching app and replacement
+  resident in `.nanoapps-upstream`; other installer modes can write to a device.
 - `python3 tools/test_compose_resident_extension.py` tests offline composition
   without Unicorn.
 - `tools/run_host_tests.sh` runs host protocol and parser tests.
@@ -54,7 +57,7 @@ the app, resident bridge, composer, or installer.
   test_layouts_airpods_integration`. It verifies distinct app identities,
   resident hook ownership, and Layouts/AirPods composition in both orders.
   It does not verify the original closed-source Themer on hardware.
-- Offline composition tests: build with `./install.sh --build-only`, compose
+- Offline composition tests: build with `./install-extension.sh --build-only`, compose
   only to a new local path, and retain the exact base resident and output.
 - Do not present build-only or emulator success as device-install readiness.
 
@@ -66,6 +69,6 @@ the app, resident bridge, composer, or installer.
   and no existing user data.
 - The source ZIP is for developers and AI tools. Exclude `.git`, `.nanoapps`,
   backup directories, build outputs, compiler caches, and binary blobs.
-- Keep resident recovery explicit and checked. No broad replacement, no
-  `--restore-stock`, and no first-run write are permitted without an identified,
-  recoverable resident and hardware validation.
+- Keep resident recovery explicit and checked. Do not run any replacement or
+  `--restore-stock` workflow without an identified, recoverable resident and
+  hardware validation.

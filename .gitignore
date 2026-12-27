@@ -1,6 +1,8 @@
 # local work, never committed
 .nanoapps/
 .nanoapps-stock/
+.nanoapps-upstream/
+.nanoapps-upstream-stock/
 build/
 tooling/
 .DS_Store

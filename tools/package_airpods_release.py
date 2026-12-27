@@ -17,7 +17,8 @@ APP_MEMBERS = {
 }
 EXCLUDED_DIRS = {
     ".git", ".venv", "__pycache__", "build", ".pytest_cache",
-    ".nanoapps", ".nanoapps-airpods-backup",
+    ".nanoapps", ".nanoapps-stock", ".nanoapps-upstream", ".nanoapps-upstream-stock",
+    ".nanoapps-airpods-backup",
 }
 EXCLUDED_SUFFIXES = {
     ".a", ".dylib", ".elf", ".hbapp", ".ipsw", ".o", ".pyc", ".pyo",
@@ -58,7 +59,7 @@ def atomic_archive(output, write):
 
 
 def build_app_archive(output):
-    subprocess.run([str(ROOT / "install.sh"), "--build-only"], cwd=ROOT, check=True)
+    subprocess.run([str(ROOT / "install-extension.sh"), "--build-only"], cwd=ROOT, check=True)
     sys_path = str(NANOAPPS / "tools")
     sys.path.insert(0, sys_path)
     try:

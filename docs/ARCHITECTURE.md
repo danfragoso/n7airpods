@@ -1,5 +1,9 @@
 # How it works
 
+This document describes the experimental extension workflow. The upstream 0.1.2 workflow instead builds a
+replacement resident from `integration/upstream/` and uses a matching legacy app. It does not contain the separate
+NanoApps stock-path volume-sync fix. Neither workflow establishes compatibility with arbitrary modified residents.
+
 n7airpods builds an **app** (the page you see) and an experimental **relocatable resident bridge**. The bridge
 calls the existing resident entry and exposes a compatible legacy resident-owned AirPods state through the
 trace-chained `hb_extension.h` query protocol. It does not start a transport or install Bluetooth or Home hooks.

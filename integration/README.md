@@ -1,8 +1,10 @@
 # Integration
 
-This directory is the source for the AirPods relocatable resident extension. `install.sh` copies it into a pinned
+This directory is the source for the AirPods relocatable resident extension. `install-extension.sh` copies it into a pinned
 NanoApps checkout for compilation; it no longer adds AirPods code to `system/silver_resident.c` or builds a
-replacement resident.
+replacement resident. The upstream 0.1.2 installer uses the separate `upstream/` sources and patch to build
+its replacement resident and matching app against NanoApps `31946cd`; it does not include the independently
+developed stock-path volume sync.
 
 | File | Build location | Purpose |
 |---|---|---|
@@ -37,15 +39,15 @@ arbitrary residents are compatible.
 ## Build and verification
 
 ```sh
-./install.sh --build-only
+./install-extension.sh --build-only
 ```
 
 The build produces `apps/aap_ctl/build/aap_ctl.hbapp` and
 `apps/aap_extension/build/aap_extension.hbapp`. The extension is not a full resident image and must not be copied
-to `/Library/resident.hbapp` by itself. `install.sh --compose-resident BASE --composition-output OUT` can make an
+to `/Library/resident.hbapp` by itself. `install-extension.sh --compose-resident BASE --composition-output OUT` can make an
 offline candidate from a checksummed resident file; its Python composer mirrors the Layouts in-memory composer.
 The output must be a new path on a filesystem that supports hard links; an existing file is never replaced.
-The installer intentionally performs no device writes. The composed image and recovery/publication path still need
+The extension installer intentionally performs no device writes. The composed image and recovery/publication path still need
 hardware tests, including Themer and Layouts install orders.
 
 For bridge and shared-prefix boundary tests, build the extension with `EXTRA_CFLAGS=-fno-inline` and run
