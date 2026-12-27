@@ -20,6 +20,9 @@ NANOAPPS=/path/to/NanoApps tools/ui_preview/render.sh             # build/hostlv
 python3 tools/ui_preview/make_gallery.py                          # docs/screenshots/*.png
 ```
 
-`NANOAPPS` can be the `.nanoapps` checkout that `./install.sh --build-only` makes. The page is the same code that
-runs on the nano. `preview.c` also has test modes switched on by environment variables (`SCROLLTEST`, `ANIMTEST`, `FLINGTEST`,
+`NANOAPPS` can be the `.nanoapps-compatible` checkout that `./install.sh --build-only` makes. The page is the same code that
+runs on the nano. Before rendering, `render.sh` tests the visible widgets during connection, model discovery,
+timeout and reconnect. Run `build/hostlv/preview --test-connection` to repeat just that test.
+
+`preview.c` also has test modes switched on by environment variables (`SCROLLTEST`, `ANIMTEST`, `FLINGTEST`,
 `EDGETEST`) that were used for the performance work; each is described by a comment where it is handled.

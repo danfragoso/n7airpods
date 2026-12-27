@@ -1,6 +1,7 @@
 /* Headless render of the AirPods page (app/aap_ctl/aap_ui.c) on the desktop, for design review.
  *   preview <out.ppm> <scenario> <height> [scroll_y]
  * Scenarios are mock hb_aap_state_t values; the page code is exactly what runs on the nano. */
+#include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -144,10 +145,76 @@ static void scenario(int n)
     }
 }
 
+/* Check the actual widget tree, including any hidden parents. */
+static int shows(lv_obj_t *obj, const char *text)
+{
+    if (lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN)) return 0;
+    if (lv_obj_check_type(obj, &lv_label_class)) return !strcmp(lv_label_get_text(obj), text);
+    for (uint32_t i = 0; i < lv_obj_get_child_count(obj); i++)
+        if (shows(lv_obj_get_child(obj, i), text)) return 1;
+    return 0;
+}
+
+static void test_connection(void)
+{
+    lv_obj_t *screen = lv_screen_active();
+    /* Start with the audio link only (scenario 6). */
+    step(100);
+    assert(shows(screen, "Connecting..."));
+    st.cid = 5;
+    st.rx_count = 1;                        /* battery before device information */
+    st.batt_l = 75;
+    step(100);
+    assert(shows(screen, "Connecting...") && !shows(screen, "ABOUT"));
+    st.rx_count++;
+    setstr(st.dev_model, sizeof st.dev_model, "A3048");
+    step(100);
+    assert(shows(screen, "AirPods Pro 2 (USB-C)") && shows(screen, "SETTINGS"));
+
+    st.cid = 0;
+    st.link_avdtp = 0;
+    step(100);
+    assert(shows(screen, "Connect Your\nAirPods"));
+    st.cid = 5;                             /* reused channel and cumulative packet count */
+    step(3100);
+    assert(shows(screen, "Connecting..."));
+    st.dev_model[0] = 0;
+    st.rx_count++;
+    g_now = UINT32_MAX - 1000;              /* the grace period crosses uptime wrap */
+    step(0);
+    st.rx_count++;
+    step(2999);
+    assert(shows(screen, "Connecting..."));
+    step(1);
+    assert(shows(screen, "75%") && !shows(screen, "NOISE CONTROL"));
+    st.le_model = 0x2720;                   /* late BLE identification upgrades the page */
+    step(100);
+    assert(shows(screen, "AirPods Pro 3") && shows(screen, "SETTINGS"));
+    st.opens++;                             /* reopened between UI ticks */
+    step(100);
+    assert(shows(screen, "Connecting..."));
+    st.rx_count++;
+    step(100);
+    assert(shows(screen, "AirPods Pro 3"));
+    aap_ui_update(NULL, g_now);
+    assert(shows(screen, "Connect Your\nAirPods"));
+
+    scenario(6);
+    st.cid = 6;
+    setstr(st.dev_name, sizeof st.dev_name, "Studio Max");
+    step(3100);
+    assert(shows(screen, "Connecting...")); /* a model alone cannot open the page */
+    st.rx_count = 1;
+    step(100);
+    assert(shows(screen, "AirPods Max") && shows(screen, "NOISE CONTROL"));
+    puts("AirPods connection UI: PASS");
+}
+
 int main(int argc, char **argv)
 {
-    if (argc < 4) { fprintf(stderr, "usage: preview out.ppm scenario height [scroll_y]\n"); return 2; }
-    int sc = atoi(argv[2]); g_w = 240; g_h = atoi(argv[3]);
+    int test = argc == 2 && !strcmp(argv[1], "--test-connection");
+    if (!test && argc < 4) { fprintf(stderr, "usage: preview out.ppm scenario height [scroll_y] | --test-connection\n"); return 2; }
+    int sc = test ? 6 : atoi(argv[2]); g_w = 240; g_h = test ? 432 : atoi(argv[3]);
     int scroll = argc > 4 ? atoi(argv[4]) : 0;
     g_fb = calloc((size_t)g_w * g_h, 4);
     lv_init();
@@ -159,8 +226,10 @@ int main(int argc, char **argv)
     scenario(sc);
     static const aap_ui_ops_t ops = { 0 };
     aap_ui_build(lv_screen_active(), g_w, g_h, &ops);
+    if (test) { test_connection(); return 0; }
     if (sc == 7) aap_ui_preview_notice(host_ms() + 3000);
     aap_ui_update(&st, host_ms());
+    if (sc == 9) step(3000);                 /* unknown model, after the wait for identification */
 #ifdef AAP_UI_BENCH
     if (getenv("BENCH")) {                    /* run the on-device benchmark logic on the desktop (relative costs only) */
         extern int aap_ui_bench_step(uint32_t (*us)(void), void (*log)(const char *, uint32_t, uint32_t));

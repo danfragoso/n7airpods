@@ -50,6 +50,11 @@ once per link. If the channel does not come up it backs off and tries again, and
 waits until the link changes or you tap **Try Again**. Once the channel is open it runs the handshake, subscribes to
 notifications and reads the device information.
 
+The first AAP packet may carry battery data before the model arrives. The app keeps **Connecting...** on
+screen until it has received traffic and can identify the model. After three seconds of waiting for a model
+it shows the basic battery page and continues checking for identification. The resident keeps its packet
+count across links, so after an observed reconnect the app waits for the count to change again.
+
 ## What the page shows, and where it comes from
 
 | On the page | Source |
