@@ -10,8 +10,6 @@
 #define VOLMGR_GLOBAL     0x08812ce0u
 #define VOLMGR_VTABLE     0x087a04b0u
 #define BT_AUDIO_ROUTE    5u
-#define AVRCP_VOLUME_SYNC_PATH "/Apps/Data/avrcp-volume-sync.on"
-#define STOCK_VOLUME_SYNC_OFF_PATH "/Apps/Data/airpods-stock-volume-sync.off"
 #define AVRCP_VOLUME_LOG_FMT   0x0877cc88u
 #define AVRCP_VOLUME_LOG_LR    0x082bc071u
 #define AVRCP_VOLUME_LOG_CHANGE 0x082bc20cu
@@ -65,7 +63,7 @@ static volatile uint32_t s_stock_peer1;
 static volatile uint32_t s_stock_cid;
 static volatile uint32_t s_stock_volume;
 static volatile uint32_t s_stock_received_ms;
-static volatile uint32_t s_stock_local_generation;
+static volatile uint32_t s_stock_generation;
 static volatile uint32_t s_stock_event_generation;
 static volatile uint32_t s_stock_apply_task;
 static volatile uint32_t s_stock_rejected_route;
@@ -179,9 +177,12 @@ void stock_volume_sync_record(const uint32_t *frame)
         frame[9] != AVRCP_VOLUME_LOG_CHANGE ||
         frame[12] < 0x08000000u || frame[12] > 0x0c000000u - 18u)
         return;
+    /* Sample before looking up the channel. A disconnect or a local change
+     * during lookup must also invalidate this event, even if the CID is reused. */
+    uint32_t generation = __atomic_load_n(&s_stock_generation, __ATOMIC_ACQUIRE);
     if (!stock_volume_event((const char *)(uintptr_t)frame[9],
                             (const char *)(uintptr_t)frame[12], frame[10], peer) ||
-        !hb_avrcp_find_audio_peer(&cid, current_peer) ||
+        !hb_aap_avrcp_find_peer(&cid, current_peer) ||
         memcmp(peer, current_peer, sizeof peer))
         return;
     if (__atomic_exchange_n(&s_stock_write_lock, 1u, __ATOMIC_ACQUIRE)) {
@@ -195,9 +196,7 @@ void stock_volume_sync_record(const uint32_t *frame)
     __atomic_store_n(&s_stock_cid, cid, __ATOMIC_RELAXED);
     __atomic_store_n(&s_stock_volume, frame[10], __ATOMIC_RELAXED);
     __atomic_store_n(&s_stock_received_ms, hb_time_uptime_ms(), __ATOMIC_RELAXED);
-    __atomic_store_n(&s_stock_event_generation,
-                     __atomic_load_n(&s_stock_local_generation, __ATOMIC_ACQUIRE),
-                     __ATOMIC_RELAXED);
+    __atomic_store_n(&s_stock_event_generation, generation, __ATOMIC_RELAXED);
     __atomic_add_fetch(&s_stock_version, 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&s_stock_write_lock, 0u, __ATOMIC_RELEASE);
 }
@@ -207,7 +206,7 @@ int stock_volume_sync_allow_route(uint32_t route)
     uint32_t task = __atomic_load_n(&s_stock_apply_task, __ATOMIC_ACQUIRE);
     if (!task || task != btlog_avrcp_current_task()) {
         if (route == BT_AUDIO_ROUTE && __atomic_load_n(&s_stock_active, __ATOMIC_ACQUIRE))
-            __atomic_add_fetch(&s_stock_local_generation, 1u, __ATOMIC_RELEASE);
+            __atomic_add_fetch(&s_stock_generation, 1u, __ATOMIC_RELEASE);
         return 1;
     }
     if (route == BT_AUDIO_ROUTE)
@@ -229,19 +228,21 @@ void stock_volume_sync_poll(void)
     uint32_t generation = __atomic_load_n(&s_stock_event_generation, __ATOMIC_RELAXED);
     if (version != __atomic_load_n(&s_stock_version, __ATOMIC_ACQUIRE)) return;
     uint32_t age = hb_time_uptime_ms() - received;
-    if (age < 50u) return;
-    s_stock_consumed = version;
     if (age > 2000u) {
+        s_stock_consumed = version;
         hb_trace_log("AVSTKERR", 5u, age);
         return;
     }
     uint8_t peer[6];
     unsigned cid;
-    if (!hb_avrcp_find_audio_peer(&cid, peer) || cid != recorded_cid ||
+    if (!hb_aap_avrcp_find_peer(&cid, peer) || cid != recorded_cid ||
         bytes_word(peer) != peer0 || ((uint32_t)peer[4] | ((uint32_t)peer[5] << 8)) != peer1) {
+        s_stock_consumed = version;
         hb_trace_log("AVSTKERR", 6u, 0);
         return;
     }
+    if (age < 50u) return;
+    s_stock_consumed = version;
     void *manager = volume_manager();
     uint32_t maximum = manager ? volume_maximum(manager) : 0;
     uint32_t task = btlog_avrcp_current_task();
@@ -252,7 +253,7 @@ void stock_volume_sync_poll(void)
     uint32_t target = avrcp_volume_to_native((uint8_t)volume, maximum);
     if (volume_current(manager) == target) return;
     if (version != __atomic_load_n(&s_stock_version, __ATOMIC_ACQUIRE)) return;
-    if (generation != __atomic_load_n(&s_stock_local_generation, __ATOMIC_ACQUIRE)) {
+    if (generation != __atomic_load_n(&s_stock_generation, __ATOMIC_ACQUIRE)) {
         hb_trace_log("AVSTKERR", 9u, 0);
         return;
     }
@@ -379,7 +380,7 @@ static void send_callback(void *arg)
         uint32_t peer_error = 0u;
         if (!peer_load(&cid, peer)) {
             peer_error = 1u;
-        } else if (!hb_aap_avrcp_get_peer(cid, matched_peer)) {
+        } else if (!hb_aap_avrcp_test_peer(cid, matched_peer)) {
             peer_error = 2u;
         } else if (memcmp(peer, matched_peer, sizeof peer)) {
             peer_error = 3u;
@@ -527,7 +528,8 @@ static void schedule_capabilities(void)
 int aap_volume_sync_init(int earpods_volume_hooked)
 {
     if (__atomic_load_n(&s_active, __ATOMIC_ACQUIRE)) return 1;
-    if (!hb_fs_exists(AVRCP_VOLUME_SYNC_PATH)) return 0;
+    if (hb_fs_exists(STOCK_VOLUME_SYNC_OFF_PATH) || !hb_fs_exists(AVRCP_VOLUME_SYNC_PATH))
+        return 0;
     if (!btlog_avrcp_ready()) {
         hb_trace_log("AVSYNCER", 5u, 0);
         return 0;
@@ -566,7 +568,7 @@ void aap_volume_sync_peer_connected(unsigned cid, const uint8_t peer[6])
 {
     uint8_t matched_peer[6];
     if (!peer || !cid || !__atomic_load_n(&s_active, __ATOMIC_ACQUIRE) ||
-        !hb_aap_avrcp_get_peer(cid, matched_peer) ||
+        !hb_aap_avrcp_test_peer(cid, matched_peer) ||
         memcmp(peer, matched_peer, sizeof matched_peer))
         return;
     peer_store(cid, peer);
@@ -577,6 +579,9 @@ void aap_volume_sync_peer_connected(unsigned cid, const uint8_t peer[6])
 
 void aap_volume_sync_peer_disconnected(void)
 {
+    __atomic_add_fetch(&s_stock_generation, 1u, __ATOMIC_ACQ_REL);
+    __atomic_store_n(&s_request_flags, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_bluetooth_task, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&s_peer_valid, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&s_notification_state, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&s_notification_pending, 0u, __ATOMIC_RELEASE);
@@ -590,9 +595,7 @@ void aap_volume_sync_capability_response(unsigned cid, const uint8_t peer[6],
 {
     uint8_t current_peer[6];
     if (!peer || !__atomic_load_n(&s_active, __ATOMIC_ACQUIRE) ||
-        !hb_aap_avrcp_get_peer(cid, current_peer) ||
-        memcmp(peer, current_peer, sizeof current_peer) ||
-        !hb_aap_avrcp_get_peer(cid, current_peer) ||
+        !hb_aap_avrcp_test_peer(cid, current_peer) ||
         memcmp(peer, current_peer, sizeof current_peer))
         return;
 
@@ -608,14 +611,14 @@ void aap_volume_sync_notification(unsigned cid, const uint8_t peer[6],
 {
     uint8_t current_peer[6];
     if (!peer || !notification ||
-        !hb_aap_avrcp_get_peer(cid, current_peer) ||
+        !hb_aap_avrcp_test_peer(cid, current_peer) ||
         memcmp(peer, current_peer, sizeof current_peer))
         return;
 
     peer_store(cid, peer);
     __atomic_store_n(&s_bluetooth_task, receive_task, __ATOMIC_RELEASE);
     if (!__atomic_load_n(&s_active, __ATOMIC_ACQUIRE) ||
-        !hb_aap_avrcp_get_peer(cid, current_peer) ||
+        !hb_aap_avrcp_test_peer(cid, current_peer) ||
         memcmp(peer, current_peer, sizeof current_peer)) return;
     if (!avrcp_volume_is_changed(notification)) {
         notification_state_set(peer, 2u);

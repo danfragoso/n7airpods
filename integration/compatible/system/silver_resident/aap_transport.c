@@ -49,6 +49,7 @@ static unsigned s_fail;            /* consecutive failed attempts */
 static int s_was_open;             /* an AAP session was open */
 static int s_volume_peer_seen;
 static unsigned s_volume_peer_cid;
+static uint8_t s_volume_peer[6];
 static int s_need_new_link;        /* session ended: wait for a new AVDTP link */
 static unsigned s_open_avcid;      /* AVDTP cid of the link we last opened on */
 static uint32_t s_next_ms;         /* cooldown: earliest time for the next attempt */
@@ -372,19 +373,6 @@ int hb_aap_avrcp_test_peer(unsigned cid, unsigned char peer[6])
     return avrcp_test_peer(arr, n, cid, (uint32_t)(uintptr_t)&aap_sink | 1u, peer);
 }
 
-int hb_aap_avrcp_get_peer(unsigned cid, unsigned char peer[6])
-{
-    uint8_t *st = *(uint8_t **)(uintptr_t)STATE_PTR_VAR;
-    uintptr_t state = (uintptr_t)st;
-    if (state < 0x08000000u || state > 0x0c000000u - 8u) return 0;
-    unsigned n = *(volatile uint16_t *)(st + 2);
-    uint8_t *arr = *(uint8_t **)(st + 4);
-    uintptr_t base = (uintptr_t)arr;
-    if (!n || n > MAX_CCB || base < 0x08000000u ||
-        base > 0x0c000000u - n * CCB_SIZE) return 0;
-    return avrcp_test_audio_peer(arr, n, cid, peer);
-}
-
 int hb_aap_avrcp_find_peer(unsigned *cid_out, uint8_t peer[6])
 {
     unsigned n = 0;
@@ -402,33 +390,6 @@ int hb_aap_avrcp_find_peer(unsigned *cid_out, uint8_t peer[6])
         unsigned cid = avrcp_test_u16(ccb + 2);
         uint8_t candidate[6];
         if (!hb_aap_avrcp_test_peer(cid, candidate)) continue;
-        if (++matches > 1u) return 0;
-        matched_cid = cid;
-        memcpy(matched_peer, candidate, sizeof matched_peer);
-    }
-    if (matches != 1u) return 0;
-    *cid_out = matched_cid;
-    memcpy(peer, matched_peer, sizeof matched_peer);
-    return 1;
-}
-
-int hb_avrcp_find_audio_peer(unsigned *cid_out, uint8_t peer[6])
-{
-    unsigned n = 0;
-    uint8_t *arr = ccb_base(&n);
-    if (!cid_out || !peer || !arr ||
-        (uintptr_t)arr > 0x0c000000u - n * CCB_SIZE)
-        return 0;
-
-    unsigned matches = 0;
-    unsigned matched_cid = 0;
-    uint8_t matched_peer[6];
-    for (unsigned i = 0; i < n; i++) {
-        uint8_t *ccb = arr + i * CCB_SIZE;
-        if (ccb[0] != 2u || avrcp_test_u16(ccb + 4u) != AVRCP_PSM) continue;
-        unsigned cid = avrcp_test_u16(ccb + 2u);
-        uint8_t candidate[6];
-        if (!avrcp_test_audio_peer(arr, n, cid, candidate)) continue;
         if (++matches > 1u) return 0;
         matched_cid = cid;
         memcpy(matched_peer, candidate, sizeof matched_peer);
@@ -628,22 +589,28 @@ int hb_aap_poll(void)
 
     unsigned audio_cid = 0;
     uint8_t audio_peer[6];
-    if (hb_avrcp_find_audio_peer(&audio_cid, audio_peer)) {
-        trace_peer_channels(audio_peer);
-        if (!s_volume_peer_seen || s_volume_peer_cid != audio_cid)
-            hb_trace_log("AVRCPPE", audio_cid, 1u);
-        s_volume_peer_seen = 1;
-        s_volume_peer_cid = audio_cid;
-        aap_volume_sync_peer_connected(audio_cid, audio_peer);
-    } else if (s_volume_peer_seen) {
+    uint8_t *aap = find_chan(AAP_PSM, 1);
+    int connected = aap && hb_aap_avrcp_find_peer(&audio_cid, audio_peer);
+    if (s_volume_peer_seen && (!connected || s_volume_peer_cid != audio_cid ||
+        memcmp(audio_peer, s_volume_peer, sizeof audio_peer) ||
+        avrcp_test_u16(aap + 2) != (unsigned)s_aap.cid)) {
         hb_trace_log("AVRCPPE", s_volume_peer_cid, 0u);
         s_volume_peer_seen = 0;
         s_channel_snapshot_valid = 0;
         s_channel_btl_logged = 0;
         aap_volume_sync_peer_disconnected();
     }
+    if (connected) {
+        trace_peer_channels(audio_peer);
+        if (!s_volume_peer_seen) {
+            hb_trace_log("AVRCPPE", audio_cid, 1u);
+            s_volume_peer_seen = 1;
+            s_volume_peer_cid = audio_cid;
+            memcpy(s_volume_peer, audio_peer, sizeof audio_peer);
+        }
+        aap_volume_sync_peer_connected(audio_cid, audio_peer);
+    }
 
-    uint8_t *aap = find_chan(AAP_PSM, 1);
     if (aap) {
         s_aap.cid = (int32_t)*(volatile uint16_t *)(aap + 2);
         s_aap.state = (aap[0x34] >= 3 && aap[0x34] <= 5) ? 2u : 1u;

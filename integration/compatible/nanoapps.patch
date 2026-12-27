@@ -545,7 +545,7 @@ index 4f48c42..6c50cf3 100644
  # Match hb_app.mk's default root even if the environment exports BUILD.
  # Keep the opt-in image separate under an explicit command-line root too.
 diff --git a/system/silver_resident/compat_fixes.h b/system/silver_resident/compat_fixes.h
-index 9211679..3a6da14 100644
+index 9211679..fb107a9 100644
 --- a/system/silver_resident/compat_fixes.h
 +++ b/system/silver_resident/compat_fixes.h
 @@ -1,6 +1,10 @@
@@ -559,7 +559,7 @@ index 9211679..3a6da14 100644
  /* 0 = stock bytes did not match (or opted out); 1 = applied; 2 = already applied. */
  int hb_bluetooth_fix(void);
  int hb_dock_fix(void);
-@@ -9,4 +13,38 @@ void hb_dock_ui_poll(void);
+@@ -9,4 +13,36 @@ void hb_dock_ui_poll(void);
  int hb_earpods_fix(void);
  void hb_earpods_ui_poll(void);
  
@@ -576,9 +576,7 @@ index 9211679..3a6da14 100644
 +void hb_aap_init(void);
 +int hb_aap_poll(void);
 +int hb_aap_avrcp_find_peer(unsigned *cid, uint8_t peer[6]);
-+int hb_avrcp_find_audio_peer(unsigned *cid, uint8_t peer[6]);
 +int hb_aap_avrcp_test_peer(unsigned cid, unsigned char peer[6]);
-+int hb_aap_avrcp_get_peer(unsigned cid, unsigned char peer[6]);
 +int aap_volume_sync_init(int earpods_volume_hooked);
 +int stock_volume_sync_init(int earpods_volume_hooked);
 +void stock_volume_sync_record(const uint32_t *frame);

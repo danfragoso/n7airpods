@@ -33,8 +33,8 @@ from an iPhone.
 - **Noise control**: Off, Transparency, Adaptive and Noise Cancellation, for the models that have them. The page
   follows changes made on the buds too (a stem squeeze moves the highlight).
 - **Settings**: Conversation Awareness and Noise Cancellation with One AirPod, for the models that have them.
-- **Volume swipe**: stock Bluetooth volume-change notifications update the nano's volume and slider without
-  replacing the AVRCP receiver. Disable it by creating `/Apps/Data/airpods-stock-volume-sync.off` and rebooting.
+- **Volume swipe**: after connecting the AirPods control channel in the app, swipe notifications update
+  the nano's volume and slider. Disable it by creating `/Apps/Data/airpods-stock-volume-sync.off` and rebooting.
 - **About**: model, serial number and firmware, read from the AirPods.
 - **Only what your AirPods can do**: the page shows the rows the connected model supports, with the right
   pictures for each generation.
@@ -166,7 +166,7 @@ Unplug, and they reconnect.
 
 For debugging, the resident looks for optional marker files at the path `/Apps/Data/` on the iPod:
 `btlog.off` turns the Bluetooth flight recorder off, and `did.on` turns on a Device-ID experiment that is off by
-default. `airpods-stock-volume-sync.off` disables swipe volume sync. The bridge also stays inactive if the logger
+default. `airpods-stock-volume-sync.off` disables both stock and legacy volume sync, even with `avrcp-volume-sync.on` present. The bridge also stays inactive if the logger
 or EarPods volume hook is unavailable, the expected firmware bytes differ, or either legacy experimental AVRCP
 marker is present. Trace tags are `AVSTKINI`, `AVSTKVOL`, and `AVSTKERR`.
 

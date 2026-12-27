@@ -3,6 +3,9 @@
 
 #include <stdint.h>
 
+#define AVRCP_VOLUME_SYNC_PATH "/Apps/Data/avrcp-volume-sync.on"
+#define STOCK_VOLUME_SYNC_OFF_PATH "/Apps/Data/airpods-stock-volume-sync.off"
+
 typedef struct avrcp_volume_notification {
     uint8_t response;
     uint8_t volume;

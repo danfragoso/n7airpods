@@ -15,6 +15,8 @@ PREFIX = Path(NANOAPPS) / "system/silver_resident/build/silver_resident" if NANO
 BASE = 0x09A00000
 STOP = 0x09F00000
 PEER = bytes.fromhex("01234567abcd")
+AUDIO = [(2, 0x44, 0x17, PEER), (2, 0x55, 0x19, PEER)]
+AAP = (2, 0x62, 0x1001, PEER)
 
 
 class Machine:
@@ -86,7 +88,7 @@ class Machine:
             r0 = int(path in self.files)
         elif addr == self.addr("hb_time_uptime_ms"):
             r0 = self.now
-        elif addr == self.addr("hb_avrcp_find_audio_peer") and self.mock_peer:
+        elif addr == self.addr("hb_aap_avrcp_find_peer") and self.mock_peer:
             if self.peer is None:
                 r0 = 0
             else:
@@ -125,6 +127,12 @@ class Machine:
         frame[10], frame[12] = volume, self.DEVICE
         self.uc.mem_write(self.FRAME, struct.pack("<13I", *frame))
         self.call("btl_record" if through_logger else "stock_volume_sync_record", self.FRAME)
+
+    def connect_airpods(self):
+        self.mock_peer = False
+        self.channels(AUDIO + [AAP])
+        self.word(self.CCBS + 2 * 0x88 + 0x80, self.addr("aap_sink") | 1)
+        self.call("aap_volume_sync_peer_connected", 0x44, self.CCBS + 0x2E)
 
     def channels(self, entries):
         self.word(0x080F2058, self.STATE)
@@ -209,14 +217,67 @@ class StockVolumeTests(unittest.TestCase):
 
     def test_logger_to_volume_with_real_peer_lookup(self):
         m = Machine()
-        m.mock_peer = False
-        m.channels([(2, 0x44, 0x17, PEER), (2, 0x55, 0x19, PEER)])
+        m.connect_airpods()
         self.assertEqual(m.call("stock_volume_sync_init", 1), 1)
         m.event(20, through_logger=True)
         m.event(64, through_logger=True)
         m.now = 200
         m.call("stock_volume_sync_poll")
         self.assertEqual(m.calls, [("volume_set", 65, 1)])
+
+    def test_both_receipt_and_application_require_owned_aap(self):
+        for channels in (AUDIO, AUDIO + [AAP], AUDIO + [AAP, AAP]):
+            for receipt in (True, False):
+                with self.subTest(channels=channels, receipt=receipt):
+                    m = Machine()
+                    m.connect_airpods()
+                    self.assertEqual(m.call("stock_volume_sync_init", 1), 1)
+                    if receipt:
+                        m.channels(channels)
+                    m.event(127, through_logger=True)
+                    if receipt:
+                        m.connect_airpods()
+                    else:
+                        m.channels(channels)
+                    m.now += 100
+                    m.call("stock_volume_sync_poll")
+                    self.assertEqual(m.calls, [])
+
+    def test_disconnect_discards_queued_event_even_when_cid_is_reused(self):
+        for observe_gap in (False, True):
+            m = Machine()
+            m.connect_airpods()
+            self.assertEqual(m.call("stock_volume_sync_init", 1), 1)
+            m.event(127, through_logger=True)
+            m.now += 25
+            m.channels([])
+            if observe_gap:
+                # The EarPods poll sees the gap before transport dispatch.
+                m.call("stock_volume_sync_poll")
+            else:
+                m.call("aap_volume_sync_peer_disconnected")
+            m.connect_airpods()
+            m.now += 100
+            m.call("stock_volume_sync_poll")
+            self.assertEqual(m.calls, [])
+            m.event(32, through_logger=True)
+            m.now += 100
+            m.call("stock_volume_sync_poll")
+            self.assertEqual(m.calls, [("volume_set", 32, 1)])
+
+    def test_off_marker_prevents_legacy_receiver_and_sync(self):
+        m = Machine()
+        m.files.update({"/Apps/Data/airpods-stock-volume-sync.off",
+                        "/Apps/Data/avrcp-volume-sync.on"})
+        m.call("btlog_install")
+        result = BASE + m.syms["s_avrcp_receive_result"]
+        self.assertEqual(m.uc.mem_read(result, 1)[0], 0)
+        # Even a receiver already installed by the diagnostic probe cannot opt in.
+        m.uc.mem_write(result, b"\1")
+        self.assertEqual(m.call("aap_volume_sync_init", 1), 0)
+        self.assertEqual(m.call("stock_volume_sync_init", 1), 0)
+        m.files.remove("/Apps/Data/airpods-stock-volume-sync.off")
+        self.assertEqual(m.call("aap_volume_sync_init", 1), 1)
 
     def test_invalid_volume_and_device_are_ignored(self):
         m = Machine()
@@ -233,17 +294,18 @@ class StockVolumeTests(unittest.TestCase):
         m.mock_peer = False
         control = (2, 0x44, 0x17, PEER)
         audio = (2, 0x55, 0x19, PEER)
-        m.channels([control, audio])
-        self.assertEqual(m.call("hb_avrcp_find_audio_peer", m.FRAME, m.DEVICE), 1)
+        m.connect_airpods()
+        self.assertEqual(m.call("hb_aap_avrcp_find_peer", m.FRAME, m.DEVICE), 1)
         self.assertEqual(m.word(m.FRAME), 0x44)
         self.assertEqual(bytes(m.uc.mem_read(m.DEVICE, 6)), PEER)
         for entries in ([control], [control, control, audio],
                         [control, (2, 0x55, 0x19, bytes(6))],
                         [(2, 0x44, 0x17, bytes(6)), audio]):
-            m.channels(entries)
-            self.assertEqual(m.call("hb_avrcp_find_audio_peer", m.FRAME, m.DEVICE), 0)
+            m.channels(entries + [AAP])
+            m.word(m.CCBS + len(entries) * 0x88 + 0x80, m.addr("aap_sink") | 1)
+            self.assertEqual(m.call("hb_aap_avrcp_find_peer", m.FRAME, m.DEVICE), 0)
         m.word(0x080F2058, 0x0BFFFFFD)
-        self.assertEqual(m.call("hb_avrcp_find_audio_peer", m.FRAME, m.DEVICE), 0)
+        self.assertEqual(m.call("hb_aap_avrcp_find_peer", m.FRAME, m.DEVICE), 0)
 
 
 if __name__ == "__main__":
