@@ -49,9 +49,13 @@ static int hb_home_plist_save_probe(void *model)
 {
     uint32_t caller = (uint32_t)(uintptr_t)__builtin_return_address(0) & ~1u;
     if (s_home_plist_probes_ready && s_snapshot_state->write_suppressed) {
-        hb_trace_log("PLTSKIP ", caller, 1u);
-        s_postpone_release();
-        return 1;
+        /* A busy UI can keep postponing the timer, or never construct it. */
+        if (home_snapshot_release_delay(s_snapshot_state)) {
+            hb_trace_log("PLTSKIP ", caller, 1u);
+            s_postpone_release();
+            return 1;
+        }
+        s_snapshot_state->write_suppressed = 0;
     }
     int result = s_home_plist_save_original(model);
     hb_trace_log("PLTSAVE ", caller, (uint32_t)result);
@@ -350,11 +354,13 @@ int hb_home_snapshot_restore_now(uint32_t snapshot_id)
     /* Home's view may not exist while the app is in front. Retry the user's
      * selection on return, replacing any still-settling startup selection. */
     s_snapshot_state->id = snapshot_id;
+    s_snapshot_state->started_ms = hb_time_uptime_ms();
     s_snapshot_state->active = 1;
     s_snapshot_state->write_suppressed = 1;
     s_snapshot_state->applied = 1;
     s_snapshot_state->view_retry_pending = 1;
     s_snapshot_state->view_retry_count = 0;
+    s_postpone_release();
     return 1;
 }
 
@@ -549,10 +555,8 @@ static int hb_home_apply_snapshot(uint32_t snapshot_id, int startup)
     goto cleanup;
 
 failed:
-    if (startup && !s_snapshot_state->applied) {
-        s_snapshot_state->active = 0;
-        s_snapshot_state->write_suppressed = 0;
-    }
+    if (startup)
+        home_snapshot_cancel(s_snapshot_state);
 cleanup:
     if (current)
         hb_os_free(current);
@@ -567,8 +571,30 @@ cleanup:
 
 void hb_home_apply_pending_snapshot(void)
 {
-    if (s_snapshot_state->active)
-        (void)hb_home_apply_snapshot(s_snapshot_state->id, 1);
+    home_snapshot_state_t *state = s_snapshot_state;
+    if (!state->active)
+        return;
+    if (!state->applied) {
+        (void)hb_home_apply_snapshot(state->id, 1);
+        return;
+    }
+    /* The model and plist are already committed. Refresh just the view,
+     * without rereading a possibly removed snapshot or overwriting edits. */
+    if (!state->view_retry_pending)
+        return;
+    if (state->view_retry_count < HOME_SNAPSHOT_VIEW_RETRY_MAX) {
+        state->view_retry_count++;
+        int status = hb_silver_home_reload_checked();
+        hb_trace_log("SNAPVIEW", (uint32_t)status, state->id);
+        if (status == 2) {
+            state->view_retry_pending = 0;
+            return;
+        }
+    }
+    if (state->view_retry_count >= HOME_SNAPSHOT_VIEW_RETRY_MAX) {
+        hb_trace_log("SNAPSTOP", state->id, state->view_retry_count);
+        home_snapshot_release_after_quiet(state);
+    }
 }
 
 

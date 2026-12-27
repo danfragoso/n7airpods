@@ -6,8 +6,10 @@
   It does not intercept AVRCP commands or alter play/pause and skip handling.
 - Keep the NanoApps base at 31946cd. USB app updates leave the resident in place. A combined USB update
   requires an exact external backup and refuses to downgrade the installed resident.
-- Preserve the working resident's snapshot service and other compatibility changes. Replacing an unknown resident
-  can still remove its modifications.
+- Require a resident-owned AirPods channel for volume updates. Drop queued changes on disconnect and
+  let the off marker override legacy sync.
+- Retry Home view refreshes at most 20 times after loading a layout. Resume saves after failed recovery
+  or a missing timer. Replacing an unknown resident can still remove its modifications.
 - Add a matching app/resident prebuilt ZIP and a developer source ZIP. The new resident and default-on behavior
   have not yet been tested together on hardware. Distributed ZIPs use generic artwork.
 

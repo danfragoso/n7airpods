@@ -6,9 +6,12 @@
 
 uint32_t home_snapshot_release_delay(const home_snapshot_state_t *state)
 {
-    if (!state->view_retry_pending)
-        return 30000u;
-    return state->view_retry_count < HOME_SNAPSHOT_VIEW_RETRY_MAX ? 500u : 5000u;
+    uint32_t elapsed = hb_time_uptime_ms() - state->started_ms;
+    uint32_t delay = state->view_retry_pending ? HOME_SNAPSHOT_VIEW_RETRY_MS : HOME_SNAPSHOT_QUIET_MS;
+    if (elapsed >= HOME_SNAPSHOT_MAX_HOLD_MS)
+        return 0;
+    uint32_t remaining = HOME_SNAPSHOT_MAX_HOLD_MS - elapsed;
+    return delay < remaining ? delay : remaining;
 }
 
 static int parse_id(const char *text, uint32_t size, uint32_t *snapshot_id)
@@ -72,6 +75,7 @@ static int set_pending(home_snapshot_state_t *state, uint32_t snapshot_id,
         return 0;
     }
     state->id = snapshot_id;
+    state->started_ms = hb_time_uptime_ms();
     state->active = 1;
     state->write_suppressed = 1;
     state->request_pending = (uint8_t)(request_pending != 0);
@@ -110,32 +114,38 @@ void home_snapshot_prepare(home_snapshot_state_t *state)
     }
 }
 
-int home_snapshot_release_after_quiet(home_snapshot_state_t *state)
+void home_snapshot_cancel(home_snapshot_state_t *state)
+{
+    /* Keep the startup check latched. A later restore starts a fresh attempt. */
+    *state = (home_snapshot_state_t){ .checked = state->checked };
+}
+
+void home_snapshot_release_after_quiet(home_snapshot_state_t *state)
 {
     static const char completed[] = "DONE\n";
     char verify[sizeof completed];
     uint32_t verify_size;
 
-    if (!state->active || !state->applied)
-        return 1;
-    if (state->request_pending) {
+    uint32_t id = state->id;
+    int applied = state->active && state->applied;
+    int acknowledge = state->request_pending;
+    /* Even failed marker I/O must leave ordinary Home saves enabled. */
+    home_snapshot_cancel(state);
+    if (!applied)
+        return;
+    if (acknowledge) {
         if (!hb_fs_write(HOME_RESTORE_REQUEST_PATH, completed,
                          sizeof completed - 1u)) {
-            hb_trace_log("SNAPERR!", state->id, 0);
-            return 0;
+            hb_trace_log("SNAPERR!", id, 0);
+            return;
         }
         verify_size = hb_fs_read(HOME_RESTORE_REQUEST_PATH, verify, sizeof verify);
         if (verify_size != sizeof completed - 1u ||
             verify[0] != 'D' || verify[1] != 'O' || verify[2] != 'N' ||
             verify[3] != 'E' || verify[4] != '\n') {
-            hb_trace_log("SNAPERR!", state->id, verify_size);
-            return 0;
+            hb_trace_log("SNAPERR!", id, verify_size);
+            return;
         }
     }
-    state->active = 0;
-    state->write_suppressed = 0;
-    state->applied = 0;
-    state->request_pending = 0;
-    hb_trace_log("SNAPDONE", state->id, 0);
-    return 1;
+    hb_trace_log("SNAPDONE", id, 0);
 }

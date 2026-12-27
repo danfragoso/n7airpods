@@ -13,6 +13,7 @@ typedef struct {
     uint8_t release_pending;
     uint8_t view_retry_pending;
     uint8_t view_retry_count;
+    uint32_t started_ms;
 } home_snapshot_state_t;
 
 #endif
