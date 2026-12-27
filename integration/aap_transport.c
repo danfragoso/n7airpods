@@ -1,4 +1,4 @@
-/* aap_transport — the resident owns the AAP L2CAP channel.
+/* aap_transport — the resident extension owns the AAP L2CAP channel.
  *
  * Why here: FUN_083d8e60 stores the receive callback and its context in the L2CAP
  * control block, and app images are unloaded with their heap arena. Opening from
@@ -7,7 +7,7 @@
  *
  * Safety rules:
  *   - No writes to fixed addresses. All state lives in this file's .bss and is
- *     published through hb_shared with a magic guard.
+ *     exposed through the extension query service.
  *   - One open per link, bounded retries, never from the touch hook.
  *   - Config argument is a >= 0x18-byte zeroed STRUCTURE (the routine reads
  *     +0x06/+0x08/+0x0c and dereferences +0x10); the 8 bytes the stack accepted
@@ -16,7 +16,7 @@
 #include "hb_sdk.h"
 #include "hb_shared.h"
 #include "hb_aap_shared.h"
-#include "compat_fixes.h"
+#include "aap_extension.h"
 
 /* Every transport breadcrumb also lands on the BT flight recorder's timeline (btlog.c), next to
  * what the stack itself logs, so one readout shows our action and the stack's reaction. */
@@ -34,7 +34,6 @@ static hb_aap_state_t s_aap;
 static uint8_t s_cfg[24] __attribute__((aligned(8)));
 static uint8_t s_bd[6];
 static uint8_t s_sinkbuf[1024] __attribute__((aligned(8)));
-static int s_ready_published;
 static unsigned s_settle;
 static int s_bd_valid;
 static unsigned s_prev_avdtp = 999u;
@@ -52,15 +51,6 @@ static uint32_t s_next_ms;         /* cooldown: earliest time for the next attem
 #define RC_SKIP_SETTLING      (-103)
 #define SETTLE_TICKS          1u
 
-static void publish(void)
-{
-    if (!hb_shared) return;
-    hb_shared->aap_state = &s_aap;
-    __asm__ volatile("dsb sy" : : : "memory");
-    hb_shared->aap_magic = HB_AAP_SHARED_MAGIC;
-    s_ready_published = 1;
-}
-
 int hb_aap_poll(void);     /* forward decl for the trampoline below */
 
 void hb_aap_init(void)
@@ -75,7 +65,11 @@ void hb_aap_init(void)
     s_aap.want_open = 1;   /* auto-arm: open as soon as conditions allow */
     for (unsigned i = 0; i < 64u; i++) s_aap.ctl_val[i] = s_aap.ctl_val2[i] = 0xff;
     aap_le_attach(&s_aap); /* BLE side: advertisement parser + scan control (aap_le.c) */
-    if (hb_shared) publish();
+}
+
+hb_aap_state_t *hb_aap_shared_state(void)
+{
+    return &s_aap;
 }
 
 /* Receive sink: cb(cid, data, len, fn). The buffer is shared and reused, so the
@@ -354,11 +348,11 @@ static void aap_send_mode(void)
     s_in_adv = 0;
 }
 
-/* Called from the resident's dispatch hook. Cheap when nothing needs doing:
+/* Called from the extension's dispatch hook. Cheap when nothing needs doing:
  * two table scans and a byte read. */
 int hb_aap_poll(void)
 {
-    if (!s_ready_published) publish();
+
     aap_le_poll();                                  /* LE scan control: a few compares when idle */
     s_aap.link_avdtp = count_chan_open(AVDTP_PSM);  /* the page shows "connect your AirPods" when this is 0 */
 

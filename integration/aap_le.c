@@ -25,7 +25,7 @@
  * Privacy: the ENC_KEY is held in RAM only; it is never written to the trace ring or the recorder. */
 #include "hb_sdk.h"
 #include "hb_aap_shared.h"
-#include "compat_fixes.h"
+#include "aap_extension.h"
 #include "aes128.h"
 #include <string.h>
 

@@ -34,7 +34,7 @@ def package(version):
                 if path.is_file():
                     z.writestr(zipfile.ZipInfo(path.relative_to(disk).as_posix()), path.read_bytes(),
                                compress_type=zipfile.ZIP_DEFLATED)
-            z.writestr(zipfile.ZipInfo("Library/resident.hbapp"), slot, compress_type=zipfile.ZIP_DEFLATED)
+            z.writestr(zipfile.ZipInfo("Optional-Resident/resident.hbapp"), slot, compress_type=zipfile.ZIP_DEFLATED)
             z.writestr(zipfile.ZipInfo("READ-ME-FIRST.txt"), (root / "docs/INSTALL.txt").read_bytes())
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     (out / "SHA256SUMS").write_text(f"{digest}  {archive.name}\n")

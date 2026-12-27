@@ -1,0 +1,984 @@
+diff --git a/sdk/hb_app.mk b/sdk/hb_app.mk
+index 4322cd9..8bd1fde 100644
+--- a/sdk/hb_app.mk
++++ b/sdk/hb_app.mk
+@@ -45,6 +45,7 @@ SDK_SRCS := \
+     $(SDK_DIR)/hb_media.c \
+     $(SDK_DIR)/hb_orientation.c \
+     $(SDK_DIR)/hb_image.c \
++    $(SDK_DIR)/hb_wallpaper.c \
+     $(SDK_DIR)/hb_screenshot.c \
+     $(SDK_DIR)/hb_heap.c \
+     $(SDK_DIR)/hb_record.c \
+diff --git a/sdk/hb_fs.c b/sdk/hb_fs.c
+index 91fca8c..f787ea4 100644
+--- a/sdk/hb_fs.c
++++ b/sdk/hb_fs.c
+@@ -138,6 +138,20 @@ bool hb_fs_write(const char *path, const void *data, uint32_t size)
+     return ok;
+ }
+ 
++bool hb_fs_write_checked(const char *path, const void *data, uint32_t size)
++{
++    uint8_t *obj = s_oneshot_obj;
++    fobj_t f;
++    bool ok;
++    if (!fobj_begin(&f, obj, fs_scratch_cache(), path, true, FS_MAIN_VOLUME))
++        return false;
++    ok = fobj_append(&f, data, size);
++    if (ok) ok = FOBJ_TRUNC(obj, f.put) == 0;
++    if (ok) ok = FOBJ_SYNC(obj) == 0;
++    FOBJ_CLOSE(obj);
++    return ok;
++}
++
+ /* Write several buffers to ONE file, in order, with a single open — for data
+    assembled from multiple allocations (e.g. a chunked recording ring). */
+ bool hb_fs_write_parts(const char *path, void *const *ptrs,
+diff --git a/sdk/hb_lv_surface.c b/sdk/hb_lv_surface.c
+index 2df9c89..c7a7d27 100644
+--- a/sdk/hb_lv_surface.c
++++ b/sdk/hb_lv_surface.c
+@@ -38,9 +38,30 @@ static uint32_t tick_cb(void)
+  * when s_draw == s_fb it's an in-place alpha-fixup. */
+ static unsigned int *s_draw;   /* LVGL draw buffer base (GPU pixel buffer pixels or s_fb) */
+ 
++/* HB_LV_BACKBUF (opt-in per app): render into a private, CACHED back buffer instead of straight into the
++ * display framebuffer, and let the flush copy only the dirty rectangles out. LVGL's software renderer
++ * reads and writes every pixel it blends; on the framebuffer (not cached) each of those is a slow bus
++ * access, on ordinary heap memory they hit the cache. The cost moves to one write-only copy per dirty
++ * rectangle, which the flush already does. The measured full-page refresh of the AirPods page was
++ * about 100 ms rendering in place. `hb_lv_first_refresh_us` records the first full refresh for the app to log. */
++#ifdef HB_LV_BACKBUF
++#define HB_BACKBUF_PIXELS (240 * 432)
++static unsigned int s_back[HB_BACKBUF_PIXELS] __attribute__((aligned(32)));
++#endif
++unsigned int hb_lv_first_refresh_us;
++
+ /* ---- flush (DIRECT mode) ---- */
++#ifdef HB_LV_BACKBUF
++/* Passive counters the app may log: time spent copying dirty rectangles out to the display, and how many
++ * pixels that was (so the trace can tell rendering from copying). Two timer reads per flush. */
++unsigned int hb_lv_flush_us, hb_lv_flush_px, hb_lv_flush_n;
++#endif
++
+ static void flush_cb(lv_display_t *d, const lv_area_t *area, unsigned char *px)
+ {
++#ifdef HB_LV_BACKBUF
++    unsigned int t0 = HWTIMER_CNTL;
++#endif
+     unsigned int *src = s_draw;
+     unsigned int *dst = (unsigned int *)lv_display_get_user_data(d);   /* s_fb */
+     int fw = lv_display_get_horizontal_resolution(d);
+@@ -51,6 +72,11 @@ static void flush_cb(lv_display_t *d, const lv_area_t *area, unsigned char *px)
+         unsigned int *o = dst + y * fw + x1;
+         for (x = 0; x < aw; x++) o[x] = s[x] | 0xff000000u;
+     }
++#ifdef HB_LV_BACKBUF
++    hb_lv_flush_us += HWTIMER_CNTL - t0;
++    hb_lv_flush_px += (unsigned int)(aw * (y2 - y1 + 1));
++    hb_lv_flush_n++;
++#endif
+     lv_display_flush_ready(d);
+ }
+ 
+@@ -130,6 +156,41 @@ void lv_surface_frame(void)
+    Exposed so an app's frame cb can target it with hardware 2D (hb_compositor). */
+ static void *s_fb;
+ static int   s_fbw, s_fbh;
++
++#ifdef HB_LV_BACKBUF
++/* hb_lv_present565 (HB_LV_BACKBUF apps): put a window of a ready-made RGB565 picture on the display
++ * directly, without LVGL's renderer. `pic` is the picture (row stride `stride` bytes, `pic_h` rows); the
++ * display shows rows sy .. sy+height-1. LVGL's generic RGB565 -> XRGB8888 image blend costs ~190 ns per
++ * pixel on the device (three multiplies and three byte stores per pixel), a full screen of it ~19 ms; this
++ * reads two pixels per word and writes whole words, so the cost is about that of writing display memory.
++ * The caller must keep LVGL from drawing meanwhile (lv_display_enable_invalidation(disp, false)) and
++ * invalidate the screen when it hands the display back. */
++/* RGB565 -> XRGB8888 with the SAME rounding as LVGL's own blend ((r5 * 2106) >> 8, (g6 * 1037) >> 8), through
++ * three small tables, so a presented frame and a frame LVGL draws from the same picture agree to the pixel. */
++static unsigned int s_pr[32], s_pg[64], s_pb5[32];
++static int s_ptab;
++void hb_lv_present565(const void *pic, int stride, int pic_h, int sy)
++{
++    int fw = s_fbw, fh = s_fbh, y, x;
++    if (!s_fb || !pic || (fw & 1) || (stride & 3)) return;
++    if (!s_ptab) {
++        for (x = 0; x < 32; x++) { s_pr[x] = (unsigned int)((x * 2106) >> 8) << 16; s_pb5[x] = (unsigned int)((x * 2106) >> 8); }
++        for (x = 0; x < 64; x++) s_pg[x] = (unsigned int)((x * 1037) >> 8) << 8;
++        s_ptab = 1;
++    }
++    if (sy + fh > pic_h) sy = pic_h - fh;
++    if (sy < 0) return;
++    for (y = 0; y < fh; y++) {
++        const unsigned int *src = (const unsigned int *)((const unsigned char *)pic + (unsigned)(sy + y) * (unsigned)stride);
++        unsigned int *o = (unsigned int *)s_fb + (unsigned)y * (unsigned)fw;
++        for (x = 0; x < fw / 2; x++) {
++            unsigned int two = src[x], a = two & 0xffffu, b = two >> 16;
++            o[2 * x]     = 0xff000000u | s_pr[a >> 11] | s_pg[(a >> 5) & 63u] | s_pb5[a & 31u];
++            o[2 * x + 1] = 0xff000000u | s_pr[b >> 11] | s_pg[(b >> 5) & 63u] | s_pb5[b & 31u];
++        }
++    }
++}
++#endif
+ #ifdef HB_LV_COMPOSITOR
+ static void *s_pb;   /* GPU pixel buffer handle backing s_draw */
+ #endif
+@@ -148,6 +209,9 @@ static void lv_surface_setup(void *fb, int w, int h)
+        compositor-addressable GPU pixel buffer (the hardware unit can target it; the flush
+        copies it out to s_fb). Fall back to direct-into-fb if allocation fails. */
+     s_draw = (unsigned int *)fb;
++#ifdef HB_LV_BACKBUF
++    if ((unsigned)(w * h) <= (unsigned)HB_BACKBUF_PIXELS) s_draw = s_back;
++#endif
+ #ifdef HB_LV_COMPOSITOR
+     {
+         /* Cached: the compositor draw unit clean+invalidates each filled region (svc#70),
+@@ -190,7 +254,11 @@ static void lv_surface_setup(void *fb, int w, int h)
+     lv_indev_set_scroll_limit(indev, 10);
+ 
+     lv_app_main();          /* the app builds its UI */
+-    lv_refr_now(s_disp);
++    {
++        unsigned int t0 = HWTIMER_CNTL;
++        lv_refr_now(s_disp);
++        hb_lv_first_refresh_us = HWTIMER_CNTL - t0;
++    }
+ }
+ 
+ /* Entry point. The resident calls entry(0, fb, w, h, shared) on EVERY launch; we set up
+diff --git a/sdk/hb_sdk.h b/sdk/hb_sdk.h
+index 3945a98..379e1d6 100644
+--- a/sdk/hb_sdk.h
++++ b/sdk/hb_sdk.h
+@@ -188,10 +188,15 @@ bool hb_fs_exists(const char *path);
+ 
+ /* Create/truncate `path` and write `size` bytes from `data`. Returns
+    true on success. Path is relative to the volume root, e.g.
+-   "/iPod_Control/myfile.txt". Caches data, sets EOF, flushes before
+-   returning, so the data is durable on disk. */
++   "/iPod_Control/myfile.txt". Attempts to set EOF and flush before returning,
++   but does not check those operations or guarantee power-loss durability. */
+ bool hb_fs_write(const char *path, const void *data, uint32_t size);
+ 
++/* Like hb_fs_write, but also checks truncate and sync, assuming zero means
++   success. Their firmware return semantics and durability are unverified;
++   this does not provide atomic replacement. */
++bool hb_fs_write_checked(const char *path, const void *data, uint32_t size);
++
+ /* Write several buffers to one file, in order, with a single open (e.g. a
+    recording ring split across multiple allocations). */
+ bool hb_fs_write_parts(const char *path, void *const *ptrs, const uint32_t *lens, int nparts);
+diff --git a/sdk/hb_shared.h b/sdk/hb_shared.h
+index 5127aa9..692b676 100644
+--- a/sdk/hb_shared.h
++++ b/sdk/hb_shared.h
+@@ -46,6 +46,18 @@ typedef struct {
+     volatile uint32_t reserved;
+ } hb_preboot_t;
+ 
++/* Appended service for validating and applying Home Screen snapshots. The
++ * resident package minimum prevents apps from reading this field on older
++ * shared blocks. */
++#define HB_HOME_SNAPSHOT_SERVICE_MAGIC   0x53504e48u   /* 'HNPS' */
++#define HB_HOME_SNAPSHOT_SERVICE_VERSION 1u
++typedef struct {
++    uint32_t magic;
++    uint32_t version;
++    int (*validate)(uint32_t snapshot_id);
++    int (*restore)(uint32_t snapshot_id);
++} hb_home_snapshot_service_t;
++
+ typedef struct hb_shared {
+     uint32_t magic;                       /* HB_SHARED_MAGIC                     */
+     uint32_t version;                     /* HB_SHARED_VERSION                   */
+@@ -76,6 +88,11 @@ typedef struct hb_shared {
+     /* Appended (version unchanged): networking over Bluetooth tethering, see hb_net.h.
+      * Check net.magic == HB_NET_SLOT_MAGIC first: older residents end before it. */
+     hb_net_slot_t net;
++    /* Preserve the AirPods offsets used by residents/apps built before snapshots. */
++    uint32_t aap_magic;
++    void *aap_state;
++    /* Appended after the existing AirPods ABI: snapshot service, if available. */
++    hb_home_snapshot_service_t home_snapshot;
+ } hb_shared_t;
+ 
+ /* Set by the image's entry (resident: its own block; app: the entry argument). */
+diff --git a/sdk/hb_silver_icon.c b/sdk/hb_silver_icon.c
+index 9daf692..1683593 100644
+--- a/sdk/hb_silver_icon.c
++++ b/sdk/hb_silver_icon.c
+@@ -5,6 +5,8 @@
+  */
+ 
+ #include "hb_silver_icon.h"
++#include "hb_heap.h"
++#include "hb_wallpaper.h"
+ 
+ #define ALT_RESOLVER_FIELD 0x08a453b8u   /* cache this(0x089a78d0) + 0x9dae8 */
+ #define ORIG_ALT_RESOLVER  0x0801b0e9u   /* stock resolver (thumb)          */
+@@ -17,7 +19,7 @@ typedef void (*bump_ref_t)(void *buf);
+  * Instead of pinning all icons in heap forever (register_bitmaps), register the
+  * ids as EMPTY in-range entries (size 0) so the cache asks our alt-resolver for
+  * them on demand. The resolver serves each from a per-icon DISK file through a
+- * small LRU of OS-heap buffers — so the icons live on disk and only the visible
++ * small LRU of on-demand OS-heap buffers — so the icons live on disk and only the visible
+  * working set is resident (heap bounded regardless of app count). The disk read
+  * uses the OS file API on the UI task, (hb_fs_read declared in hb_sdk.h, included
+  * via hb_silver_icon.h.) */
+@@ -101,10 +103,26 @@ static long icon_lazy_resolver(long id, void *out_ptr)
+         }
+     }
+ 
+-    slot = IST->rr; IST->rr = (IST->rr + 1u) % ICON_LRU_N;      /* miss -> load      */
++    slot = IST->rr;
+     buf = IST->lru[slot].buf;
+-    if (!buf)
+-        return ((alt_resolver_t)(uintptr_t)ORIG_ALT_RESOLVER)(id, out_ptr);
++    if (!buf) {
++        buf = (uint8_t *)hb_os_alloc(ICON_BUF_SZ);
++        if (buf) {
++            IST->lru[slot].buf = buf;
++        } else {
++            for (i = 0; i < (int)ICON_LRU_N; i++) {
++                uint32_t candidate = (slot + (uint32_t)i) % ICON_LRU_N;
++                if (IST->lru[candidate].buf) {
++                    slot = candidate;
++                    buf = IST->lru[slot].buf;
++                    break;
++                }
++            }
++            if (!buf)
++                return ((alt_resolver_t)(uintptr_t)ORIG_ALT_RESOLVER)(id, out_ptr);
++        }
++    }
++    IST->rr = (slot + 1u) % ICON_LRU_N;
+     icon_path(path, k);
+     n = hb_fs_read(path, buf, ICON_BUF_SZ);
+     if (n >= 28u && IST->hashes[k]) {
+@@ -171,6 +189,106 @@ int hb_silver_icon_serve(uint32_t blob_addr)
+ #define BMH_PROPID_OFF    24u
+ #define BMC_PINNED_REF    0x10000u   /* high start so inc-ref/dec-ref never hit 0 */
+ 
++#define WALLPAPER_COPY_EXTRA 24u
++#define WALLPAPER_MAGIC      0x324d4854u
++
++static const uint32_t s_wallpaper_id_base[4] = {
++    0x0dad02a7u, 0x0dad02c1u, 0x0dad02dbu, 0x0dad02f5u
++};
++static uint8_t *s_wallpaper_copies;
++static int s_wallpaper_color = -1;
++
++static int wallpaper_address_valid(uint32_t address)
++{
++    return address >= 0x08000000u && address < 0x0a000000u;
++}
++
++int hb_silver_icon_apply_wallpaper_bmh(const uint8_t *bmh, uint32_t size,
++                                       int device_color)
++{
++    uint32_t first, count, ids[4], indices[4], stride;
++    uint32_t slot_tail[4][4];
++    uint8_t *entries;
++    uint8_t *new_copies = 0;
++    int already_applied = 1;
++    int reuse_copies;
++
++    if (!hb_wallpaper_bmh_validate(bmh, size) ||
++        device_color < 0 || device_color >= 12)
++        return 0;
++
++    first = *(uint32_t *)(uintptr_t)(BMC_THIS + BMC_FIRST_OFF);
++    count = *(uint32_t *)(uintptr_t)(BMC_THIS + BMC_NUM_OFF);
++    entries = *(uint8_t **)(uintptr_t)(BMC_THIS + BMC_ENTRIES_OFF);
++    if (!entries || count == 0u || count > 100000u)
++        return 0;
++
++    for (uint32_t i = 0; i < 4u; i++) {
++        uint8_t *entry;
++        uint32_t bitmap, msize, moffset, magic, stored_size;
++        ids[i] = s_wallpaper_id_base[i] + (uint32_t)device_color;
++        if (ids[i] < first || ids[i] - first >= count)
++            return 0;
++        indices[i] = ids[i] - first;
++        entry = entries + indices[i] * BMC_ENTRY_SZ;
++        bitmap = *(uint32_t *)(entry + BMC_E_BITMAP);
++        moffset = *(uint32_t *)(entry + BMC_E_MOFFSET);
++        msize = *(uint32_t *)(entry + BMC_E_MSIZE);
++        if (!wallpaper_address_valid(bitmap) || moffset != 0u ||
++            !wallpaper_address_valid(bitmap + size + WALLPAPER_COPY_EXTRA - 1u))
++            return 0;
++        if ((msize != 0x10000u && msize != size) ||
++            *(uint32_t *)(uintptr_t)(bitmap + BMH_PROPID_OFF) != ids[i])
++            return 0;
++        magic = *(uint32_t *)(uintptr_t)(bitmap + size);
++        stored_size = *(uint32_t *)(uintptr_t)(bitmap + size + 4u);
++        if ((magic != WALLPAPER_MAGIC && magic != 0x54484d52u) ||
++            stored_size != size)
++            return 0;
++        if (!hb_wallpaper_bmh_matches(bmh, (const uint8_t *)(uintptr_t)bitmap,
++                                      size))
++            already_applied = 0;
++        for (uint32_t j = 0; j < 4u; j++)
++            slot_tail[i][j] =
++                *(uint32_t *)(uintptr_t)(bitmap + size + 8u + j * 4u);
++    }
++
++    if (already_applied)
++        return 1;
++
++    stride = size + WALLPAPER_COPY_EXTRA;
++    reuse_copies = s_wallpaper_copies && s_wallpaper_color == device_color;
++    if (!reuse_copies) {
++        new_copies = (uint8_t *)hb_os_alloc(stride * 4u);
++        if (!new_copies)
++            return 0;
++    }
++
++    uint8_t *copies = reuse_copies ? s_wallpaper_copies : new_copies;
++    for (uint32_t i = 0; i < 4u; i++) {
++        uint8_t *copy = copies + i * stride;
++        uint8_t *entry = entries + indices[i] * BMC_ENTRY_SZ;
++        for (uint32_t j = 0; j < size; j++)
++            copy[j] = bmh[j];
++        *(uint32_t *)(void *)(copy + BMH_PROPID_OFF) = ids[i];
++        *(uint32_t *)(void *)(copy + size) = WALLPAPER_MAGIC;
++        *(uint32_t *)(void *)(copy + size + 4u) = size;
++        for (uint32_t j = 0; j < 4u; j++)
++            *(uint32_t *)(void *)(copy + size + 8u + j * 4u) = slot_tail[i][j];
++        *(uint32_t *)(entry + BMC_E_BITMAP) = (uint32_t)(uintptr_t)copy;
++        *(uint32_t *)(entry + BMC_E_MOFFSET) = 0u;
++        *(uint32_t *)(entry + BMC_E_MSIZE) = size;
++        *(uint32_t *)(entry + BMC_E_REFCNT) = BMC_PINNED_REF;
++    }
++    __asm__ volatile("dmb sy" : : : "memory");
++
++    if (!reuse_copies) {
++        s_wallpaper_copies = new_copies;
++        s_wallpaper_color = device_color;
++    }
++    return 1;
++}
++
+ #define BMC_ALLOCATOR_OFF 0x10u
+ #define ADDR_BMC_INITPOOL 0x084195dau   /* the pool init(blk,sz) entry */
+ typedef int (*bmc_initpool_t)(void *allocator, void *block, uint32_t size);
+@@ -408,7 +526,7 @@ long hb_silver_icon_register_lazy(int count, void *(*alloc)(uint32_t))
+             for (i = 0; i < (uint32_t)count * ICON_NAME_MAX; i++) nm[i] = 0;
+     }
+     for (k = 0; k < (int)ICON_LRU_N; k++) {
+-        IST->lru[k].buf = (uint8_t *)alloc(ICON_BUF_SZ);
++        IST->lru[k].buf = 0;
+         IST->lru[k].id  = -1;
+     }
+     IST->magic = ICON_STATE_MAGIC;
+diff --git a/sdk/hb_silver_icon.h b/sdk/hb_silver_icon.h
+index 55cfdc1..18c9459 100644
+--- a/sdk/hb_silver_icon.h
++++ b/sdk/hb_silver_icon.h
+@@ -68,6 +68,12 @@ long hb_silver_icon_register_bitmaps(const uint32_t *bmh_addrs, const uint32_t *
+  */
+ long hb_silver_icon_register_lazy(int count, void *(*alloc)(uint32_t));
+ 
++/* Replace the four stock Themer wallpaper cache slots for the active device
++ * colour with a legacy-format BMH image. The resident owns the copied buffers
++ * for the rest of the boot. Call on the UI task after validating the BMH. */
++int hb_silver_icon_apply_wallpaper_bmh(const uint8_t *bmh, uint32_t size,
++                                       int device_color);
++
+ /*
+  * Record the actual folder for the k-th lazily-served icon (0..count-1).
+  * Bundled icons use /Apps/<folder>/icon.bin; legacy icons use Icons/<name>.bin.
+diff --git a/sdk/hb_silver_res.c b/sdk/hb_silver_res.c
+index 5815986..f622848 100644
+--- a/sdk/hb_silver_res.c
++++ b/sdk/hb_silver_res.c
+@@ -104,8 +104,6 @@ void hb_silver_home_add_item(const char *sbid, int label_id, int image_id)
+     uint8_t  id_obj[32] = {0};
+     uint32_t extra = 0;
+     void *id_str;
+-    uint8_t show[160] = {0};
+-    int i;
+ 
+     if (!model || !sbid)
+         return;
+@@ -114,9 +112,7 @@ void hb_silver_home_add_item(const char *sbid, int label_id, int image_id)
+     ((sb_register_t)FN_THUMB(ADDR_SB_REGISTER))(model, id_str, 0,
+                                                 (long)label_id, (long)image_id, -1, -1);
+ 
+-    for (i = 0; sbid[i] && i < 120; i++)
+-        show[2 + i] = (uint8_t)sbid[i];
+-    ((sb_show_t)FN_THUMB(ADDR_SB_SHOW))(model, show);
++    hb_silver_home_show_item(sbid);
+ }
+ 
+ void hb_silver_home_hide_item(const char *sbid)
+@@ -129,6 +125,16 @@ void hb_silver_home_hide_item(const char *sbid)
+     ((sb_show_t)FN_THUMB(ADDR_SB_HIDE))(model, data);
+ }
+ 
++void hb_silver_home_show_item(const char *sbid)
++{
++    void *model = ((get_ptr_t)FN_THUMB(ADDR_SB_MODEL))();
++    uint8_t data[160] = {0};
++    int i;
++    if (!model || !sbid) return;
++    for (i = 0; sbid[i] && i < 120; i++) data[2 + i] = (uint8_t)sbid[i];
++    ((sb_show_t)FN_THUMB(ADDR_SB_SHOW))(model, data);
++}
++
+ void hb_silver_resdb_unpublish(void *node_storage)
+ {
+     void *model = ((get_ptr_t)FN_THUMB(ADDR_RES_MODEL))();
+@@ -149,6 +155,11 @@ void hb_silver_resdb_unpublish(void *node_storage)
+ }
+ 
+ void hb_silver_home_reload(void)
++{
++    (void)hb_silver_home_reload_checked();
++}
++
++int hb_silver_home_reload_checked(void)
+ {
+     /* Rebuild every page cell from the model. The per-item show above only
+      * inserts a brand-new page's cell when the springboard view passes its
+@@ -159,10 +170,12 @@ void hb_silver_home_reload(void)
+     void *table;
+ 
+     if (!view)
+-        return;
++        return 0;
+     table = *(void **)((char *)view + SBVIEW_TABLE_OFF);
+-    if (table)
+-        ((tv_reload_t)FN_THUMB(ADDR_TV_RELOAD))(table);
++    if (!table)
++        return 1;
++    ((tv_reload_t)FN_THUMB(ADDR_TV_RELOAD))(table);
++    return 2;
+ }
+ 
+ void hb_silver_home_ensure_capacity(int extra_items)
+diff --git a/sdk/hb_silver_res.h b/sdk/hb_silver_res.h
+index 89fa53e..71e407d 100644
+--- a/sdk/hb_silver_res.h
++++ b/sdk/hb_silver_res.h
+@@ -71,15 +71,19 @@ void hb_silver_resdb_unpublish(void *node_storage);
+ void hb_silver_home_add_item(const char *sbid, int label_id, int image_id);
+ /* Stock hide-item operation; updates page positions and posts model notices. */
+ void hb_silver_home_hide_item(const char *sbid);
++/* Show an already-registered item without replacing its label/icon metadata. */
++void hb_silver_home_show_item(const char *sbid);
+ 
+ /*
+  * Rebuild every springboard page cell from the model. Call ONCE after a batch of
+- * hb_silver_home_add_item: the per-item show only realises a new page's cell
+- * when the view passes its visibility gate (a batched add on the action task
+- * does not), so items that needed a new page are in the model but off screen
+- * until this reload. No-op if the springboard view isn't currently up.
++ * hb_silver_home_add_item or hb_silver_home_show_item: per-item show only
++ * realises a new page's cell when the view passes its visibility gate (a batch
++ * on the action task does not), so items that needed a new page are in the
++ * model but off screen until this reload. No-op if the springboard view isn't up.
+  */
+ void hb_silver_home_reload(void);
++/* Returns 0 when no view exists, 1 when the view has no table, 2 after reload. */
++int hb_silver_home_reload_checked(void);
+ 
+ /*
+  * Pre-create enough empty springboard pages to hold `extra_items` new items,
+diff --git a/start b/start
+index 0fbb38c..7549f7a 100755
+--- a/start
++++ b/start
+@@ -1059,6 +1059,26 @@ def _install_disk(tr, src, data, data_force):
+             else:
+                 tr.sh(_fat_mount_prep(tr.dev(), tr.part(), tr.mnt()))
+                 mount = Path(tr.mnt())
++        if "N7AIRPODS_BACKUP" in os.environ:
++            # A failed runtime query must never turn an app update into firmware setup.
++            if not runtime_ready or loader or getattr(tr, "install_resident", None):
++                raise SystemExit("AirPods requires a running NanoApps disk runtime")
++            backup = os.environ["N7AIRPODS_BACKUP"]
++            if backup:
++                from wrap_resident_slot import validate_slot, wrap_slot
++                current = mount / "Library/resident.hbapp"
++                saved = Path(backup).resolve()
++                if mount.resolve() in saved.parents or saved.samefile(current):
++                    raise SystemExit("Keep the resident backup off the iPod")
++                previous = current.read_bytes()
++                if saved.read_bytes() != previous:
++                    raise SystemExit("Backup does not match the installed resident")
++                slot = wrap_slot((ROOT / "system/silver_resident/build/silver_resident.hbapp").read_bytes())
++                if validate_slot(previous)[1] > validate_slot(slot)[1]:
++                    raise SystemExit("Refusing to downgrade the installed resident")
++                tr.install_resident = ROOT / "build/airpods/resident.hbapp"
++                tr.install_resident.parent.mkdir(parents=True, exist_ok=True)
++                tr.install_resident.write_bytes(slot)
+         if not loader and not runtime_ready:
+             setup_firmware(tr)
+             loader = tr.loader_bundle
+diff --git a/system/silver_resident/Makefile b/system/silver_resident/Makefile
+index 4f48c42..6c50cf3 100644
+--- a/system/silver_resident/Makefile
++++ b/system/silver_resident/Makefile
+@@ -4,10 +4,21 @@
+ # (trampolines, vtable copies, trace ring, shared app state) is part of that
+ # block; the stub zeroes it before calling payload_entry.
+ APP_NAME := silver_resident
+-SRCS     := silver_resident.c bluetooth_fix.c dock_fix.c earpods.c ../../sdk/hb_app_catalog.c \
++SRCS     := silver_resident.c home_snapshot_impl.c home_snapshot_lifecycle.c bluetooth_fix.c dock_fix.c earpods.c btlog.c airpods_volume_sync.c did_spoof.c \
++            aap_transport.c aap_le.c aes128.c ../../sdk/hb_app_catalog.c \
++            ../../sdk/hb_home_snapshot.c \
+             bt_serial.c bt_link.c bt_rfcomm.c bt_sdp.c
+ RELOC    := 1
+ EXTRA_CFLAGS += -DHB_RAWMSG_TRACE
++ifeq ($(AAP_RELAY_DIAGNOSTIC),1)
++ifeq ($(origin BUILD),undefined)
++$(error Set BUILD to a separate directory for the routing diagnostic)
++endif
++ifeq ($(abspath $(BUILD)),$(abspath build))
++$(error The routing diagnostic must not use the normal build directory)
++endif
++EXTRA_CFLAGS += -DAAP_RELAY_DIAGNOSTIC
++endif
+ ifeq ($(COVERFLOW),1)
+ # Match hb_app.mk's default root even if the environment exports BUILD.
+ # Keep the opt-in image separate under an explicit command-line root too.
+diff --git a/system/silver_resident/compat_fixes.h b/system/silver_resident/compat_fixes.h
+index 9211679..fb107a9 100644
+--- a/system/silver_resident/compat_fixes.h
++++ b/system/silver_resident/compat_fixes.h
+@@ -1,6 +1,10 @@
+ #ifndef NANO_COMPAT_FIXES_H
+ #define NANO_COMPAT_FIXES_H
+ 
++#include <stdint.h>
++
++struct avrcp_volume_notification;
++
+ /* 0 = stock bytes did not match (or opted out); 1 = applied; 2 = already applied. */
+ int hb_bluetooth_fix(void);
+ int hb_dock_fix(void);
+@@ -9,4 +13,36 @@ void hb_dock_ui_poll(void);
+ int hb_earpods_fix(void);
+ void hb_earpods_ui_poll(void);
+ 
++int btlog_install(void);
++int btlog_avrcp_ready(void);
++uint32_t btlog_avrcp_set_absolute_volume(const uint8_t peer[6], uint8_t volume);
++uint32_t btlog_avrcp_register_volume_notification(const uint8_t peer[6]);
++uint32_t btlog_avrcp_get_capabilities(const uint8_t peer[6]);
++uint32_t btlog_avrcp_current_task(void);
++unsigned int btlog_block(void);
++void btl_mark(const char *tag, uint32_t a, uint32_t b);
++int did_spoof_install(void);
++unsigned did_spoof_calls(void);
++void hb_aap_init(void);
++int hb_aap_poll(void);
++int hb_aap_avrcp_find_peer(unsigned *cid, uint8_t peer[6]);
++int hb_aap_avrcp_test_peer(unsigned cid, unsigned char peer[6]);
++int aap_volume_sync_init(int earpods_volume_hooked);
++int stock_volume_sync_init(int earpods_volume_hooked);
++void stock_volume_sync_record(const uint32_t *frame);
++void stock_volume_sync_poll(void);
++int stock_volume_sync_allow_route(uint32_t route);
++void aap_volume_sync_local_set(void *manager, uint32_t route);
++void aap_volume_sync_peer_connected(unsigned cid, const uint8_t peer[6]);
++void aap_volume_sync_peer_disconnected(void);
++void aap_volume_sync_capability_response(unsigned cid, const uint8_t peer[6],
++                                         int volume_event_supported);
++void aap_volume_sync_notification(unsigned cid, const uint8_t peer[6],
++                                  const struct avrcp_volume_notification *notification,
++                                  uint32_t receive_task);
++void aap_le_attach(void *state);
++void aap_le_poll(void);
++void aap_le_set_key(const unsigned char *key16);
++void aap_le_on_adv(unsigned dev, unsigned type, const volatile unsigned char *rpt);
++
+ #endif
+diff --git a/system/silver_resident/earpods.c b/system/silver_resident/earpods.c
+index da9bbc6..7b02733 100644
+--- a/system/silver_resident/earpods.c
++++ b/system/silver_resident/earpods.c
+@@ -272,6 +272,7 @@ static void vol_send(void)
+ typedef int (*vol_set_fn)(void *mgr, uint32_t route, uint32_t vol, uint32_t a3, uint32_t a4, uint32_t a5);
+ static int vol_set_hook(void *mgr, uint32_t route, uint32_t vol, uint32_t a3, uint32_t a4, uint32_t a5)
+ {
++    if (!stock_volume_sync_allow_route(route)) return -1;
+     int r = ((vol_set_fn)TRAMP_OF(s_vol_set_tramp))(mgr, route, vol, a3, a4, a5);
+     if (mgr && s_on) {
+         s_vol_mgr = mgr;
+@@ -279,6 +280,7 @@ static int vol_set_hook(void *mgr, uint32_t route, uint32_t vol, uint32_t a3, ui
+         if (s_audio_ready && s_mb_routed && acc_is_earpods() && *(volatile uint8_t *)ACC_STATE_BYTE == 4u)
+             vol_send();
+     }
++    aap_volume_sync_local_set(mgr, route);
+     return r;
+ }
+ 
+@@ -475,6 +477,7 @@ static void earpods_task(void)
+     int8_t held = 0;
+     uint32_t next_rep = 0, held_since = 0;
+     for (;;) {
++        stock_volume_sync_poll();
+         hb_dock_ui_poll();
+         if (s_unplug_pause_req) { s_unplug_pause_req = 0; mp_pause(); }
+         int live = s_audio_ready && s_mb_routed && acc_is_earpods() && *(volatile uint8_t *)ACC_STATE_BYTE == 4u;
+diff --git a/system/silver_resident/silver_resident.c b/system/silver_resident/silver_resident.c
+index 0d6060c..f68bab2 100644
+--- a/system/silver_resident/silver_resident.c
++++ b/system/silver_resident/silver_resident.c
+@@ -41,10 +41,16 @@
+ #include "hb_app_bundle.h"
+ #include "hb_app_catalog.h"
+ #include "hb_shared.h"
++#include "hb_aap_shared.h"
++#include "hb_extension.h"
+ #include "hb_nettest.h"
+ #include "hb_sysfx.h"
++#include "hb_wallpaper.h"
+ #include "hb_net.h"
+ #include "hb_tether.h"
++#include "hb_home_snapshot.h"
++#include "home_snapshot_lifecycle.h"
++#include "home_snapshot_impl.h"
+ 
+ /* ---- netd: Bluetooth tethering daemon (system/netd) -------------------------
+  * Loaded from /Library/netd.hbapp the first time an app asks for networking and
+@@ -235,11 +241,44 @@ static void hb_report_launch_memory(uint32_t app_id, uint32_t result)
+  * trace logger). hb_shared points here from the first line of payload_entry. */
+ static hb_shared_t s_shared;
+ 
++static void hb_resident_trace(const char *tag, uint32_t service_id, uint32_t result_address)
++{
++    static const char query_tag[] = HB_EXTENSION_QUERY_TAG;
++    uint32_t tag_address = (uint32_t)(uintptr_t)tag;
++    void *service = 0;
++    uint32_t i;
++
++    if (service_id == HB_EXTENSION_HOME_SNAPSHOT_SERVICE &&
++        s_shared.home_snapshot.magic == HB_HOME_SNAPSHOT_SERVICE_MAGIC)
++        service = &s_shared.home_snapshot;
++    else if (service_id == HB_EXTENSION_AAP_SERVICE &&
++             s_shared.aap_magic == HB_AAP_SHARED_MAGIC)
++        service = s_shared.aap_state;
++
++    if (service &&
++        tag_address >= 0x08000000u && tag_address <= 0x0c000000u - 8u &&
++        !(result_address & 3u) && result_address >= 0x08000000u &&
++        result_address <= 0x0c000000u - sizeof(hb_extension_query_result_t)) {
++        for (i = 0; i < 8u && tag[i] == query_tag[i]; i++) {}
++        if (i == 8u) {
++            hb_extension_query_result_t *result =
++                (hb_extension_query_result_t *)(uintptr_t)result_address;
++            result->magic = HB_EXTENSION_QUERY_MAGIC;
++            result->abi = HB_EXTENSION_QUERY_ABI;
++            result->size = sizeof *result;
++            result->service = (uint32_t)(uintptr_t)service;
++            return;
++        }
++    }
++    hb_trace_log(tag, service_id, result_address);
++}
++
+ /* The apps come from the on-disk pack — ids, labels, and icons live in each
+  * launch record, not here. Setup runs in the (proven-stable) ACTION hook; the
+  * RAW-MESSAGE hook claims our taps; the icon registrar EXTENDS the bitmap cache
+  * table and serves our bitmaps at appended ids past the OS range. */
+ static uint8_t s_hooks_patched;   /* firmware function patches applied (action_hook) */
++static home_snapshot_state_t s_home_snapshot;
+ 
+ /* The trace ring lives in our .bss and is published through the C6/98 boot
+  * report for host reads. On the next boot, entry can also find
+@@ -1406,14 +1445,31 @@ static void hb_install_custom_draw(void *view)
+ #define GLVIEW_CTX_OFF      0x260u        /* the GL view's context field                */
+ 
+ static uint32_t s_gl_frame;
++static uint8_t s_gl_draw_logged;
++static uint8_t s_gl_ctx_logged;
+ 
+ __attribute__((section(".text.hook"), used, noinline))
+ static void gl_draw_hook(void *view, void *model, const void *r)
+ {
+-    void *ctx = *(void **)((char *)view + GLVIEW_CTX_OFF);   /* GL-context field (set by the view's draw) */
++    void *ctx = *(void **)((char *)view + GLVIEW_CTX_OFF);
+     (void)model; (void)r;
+-    if (!ctx)
++
++    if (!s_gl_draw_logged) {
++        s_gl_draw_logged = 1;
++        hb_trace_log("GLDRAWIN", (uint32_t)(uintptr_t)view, 0);
++    }
++
++    if (!ctx) {
++        if (!s_gl_ctx_logged) {
++            s_gl_ctx_logged = 1;
++            hb_trace_log("GLCTXNULL", (uint32_t)(uintptr_t)view, 0);
++        }
+         return;
++    }
++    if (!s_gl_ctx_logged) {
++        s_gl_ctx_logged = 1;
++        hb_trace_log("GLCTXOK", (uint32_t)(uintptr_t)ctx, 0);
++    }
+ #ifdef HB_COVERFLOW
+     MusicChild *child = hb_music_child(view);
+     if (child) {
+@@ -1611,6 +1667,14 @@ static void templ_hook(void *self, void *holder, int tt, int b)
+                 ((show1_t)(A_VIEW_PARENTSHOW | 1u))(*slot, 1);
+                 ((show1_t)(A_ZORDER_RAISE | 1u))((char *)*slot + VIEW_ZORDER_OFF, 1);
+                 ((gfx0_t)(A_VIEW_INVAL | 1u))(*slot);
++                if (gl) {
++                    uint32_t *vt = *(uint32_t **)*slot;
++                    hb_trace_log("GLVTABLE", (uint32_t)(uintptr_t)vt,
++                                GL_VTABLE_COPY_ADDR);
++                    if (vt)
++                        hb_trace_log("GLDRAWS ", vt[DRAW_SLOT_OFF / 4u],
++                                ((uint32_t)(uintptr_t)&gl_draw_hook) | 1u);
++                }
+                 hb_trace_log("TMPLREU ", (uint32_t)(uintptr_t)*slot, (uint32_t)gl);
+             } else if (gl) {
+                 /* a real GL view filling the whole 240x432 canvas — hardware GL
+@@ -1653,8 +1717,14 @@ static void templ_hook(void *self, void *holder, int tt, int b)
+ #define APP_DISK_PATH  "/Library/AllApps.pack"          /* installed app manifest on disk */
+ #endif
+ #define DEVCOLOR_PATH  "/Library/devcolor"      /* optional colour override index */
++#define THEMER_DEVCOLOR_PATH "/Data/Themer/Settings/device_default_color.txt"
+ static hb_app_launch_t g_launch[HB_MAX_APPS];
+ static int             g_launch_count;
++
++static const char *hb_registered_snapshot_id(uint32_t index)
++{
++    return index < (uint32_t)g_launch_count ? g_launch[index].sbid : 0;
++}
+ static uint32_t        s_resident_version;
+ static void           *s_live_pack, *s_retired_pack;
+ static hb_app_files_t   s_files[HB_MAX_APPS], s_next_files[HB_MAX_APPS];
+@@ -1953,7 +2023,11 @@ static int hb_refresh_apps(int returning_home)
+             hb_silver_icon_refresh();
+             hb_silver_home_reload();
+         }
+-        hb_os_free(next); s_refreshing = 0; return 1;
++        hb_os_free(next);
++        s_refreshing = 0;
++        if (s_home_snapshot.active)
++            hb_home_apply_pending_snapshot();
++        return 1;
+     }
+     const uint32_t *off = (const uint32_t *)((const uint8_t *)next + 12u);
+     for (i = 0; i < (uint32_t)g_launch_count; i++) {
+@@ -1979,10 +2053,42 @@ static int hb_refresh_apps(int returning_home)
+     hb_boot_report(BOOT_REPORT_FAILMASK_OFFSET, 0);
+     hb_boot_report(BOOT_REPORT_APP_COUNT_OFFSET, (uint32_t)g_launch_count);
+     hb_trace_log("APPREF  ", (uint32_t)g_launch_count, 0);
++    if (s_home_snapshot.active)
++        hb_home_apply_pending_snapshot();
+     s_refreshing = 0;
+     return 1;
+ }
+ 
++static void hb_home_apply_wallpaper(void)
++{
++    static const char path[] = "/Data/Themer/applied.bmh";
++    uint32_t size = hb_fs_size(path);
++    uint8_t *bmh;
++    int color, applied;
++
++    if (!size)
++        return;
++    if (size != HB_WALLPAPER_BMH_SIZE) {
++        hb_trace_log("WALLBAD ", size, HB_WALLPAPER_BMH_SIZE);
++        return;
++    }
++    bmh = (uint8_t *)hb_os_alloc(size);
++    if (!bmh) {
++        hb_trace_log("WALLMEM ", hb_os_heap_largest(), size);
++        return;
++    }
++    if (hb_fs_read_chunked(path, bmh, size) != size ||
++        !hb_wallpaper_bmh_validate(bmh, size)) {
++        hb_os_free(bmh);
++        hb_trace_log("WALLBAD ", size, 1u);
++        return;
++    }
++    color = hb_devcolor_get();
++    applied = hb_silver_icon_apply_wallpaper_bmh(bmh, size, color);
++    hb_os_free(bmh);
++    hb_trace_log(applied ? "WALLOK  " : "WALLFAIL", (uint32_t)color, size);
++}
++
+ /* Let the USB/navigation message finish, including cached-view teardown,
+  * before rebuilding Home. A one-shot timer posts back to the Home controller's
+  * UI message queue; no UI mutation runs on the timer/USB task. */
+@@ -2001,6 +2107,35 @@ static void hb_schedule_app_refresh(void *self)
+     ((timer1_t)(A_TIMER_START | 1u))(s_refresh_timer);
+ }
+ 
++static void hb_postpone_snapshot_release(void)
++{
++    if (!s_home_snapshot.active || !s_refresh_timer_initialized ||
++        s_refresh_pending)
++        return;
++    uint32_t delay = home_snapshot_release_delay(&s_home_snapshot);
++    if (!delay) {
++        home_snapshot_release_after_quiet(&s_home_snapshot);
++        return;
++    }
++    s_home_snapshot.release_pending = 1;
++    ((timer_set_t)(A_TIMER_SET | 1u))(s_refresh_timer,
++                                      (long long)delay);
++    ((timer1_t)(A_TIMER_START | 1u))(s_refresh_timer);
++    hb_trace_log(s_home_snapshot.view_retry_pending ? "SNAPVTRY " : "SNAPWAIT",
++                 s_home_snapshot.id, delay);
++}
++
++static void hb_schedule_snapshot_release(void *self)
++{
++    if (!s_home_snapshot.active || s_refresh_pending)
++        return;
++    if (!s_refresh_timer_initialized) {
++        ((timer_ctor_t)(A_TIMER_CTOR | 1u))(s_refresh_timer, self, 0, 0);
++        s_refresh_timer_initialized = 1;
++    }
++    hb_postpone_snapshot_release();
++}
++
+ /* Cohesive Pre-Desktop Auto-Boot for iOS (/iOS/.autoboot):
+  * Runs on initial boot BEFORE hb_app_register_pack() / Home desktop render so
+  * RetailOS's exact device-color Apple boot logo stays frozen on screen with
+@@ -2110,6 +2245,16 @@ static int hb_home_message_hook(void *self, void *msg)
+             s_refresh_pending = 0;
+             if (hb_refresh_apps(1))
+                 hb_try_autolaunch(self);
++            if (s_home_snapshot.active)
++                hb_schedule_snapshot_release(self);
++        } else if (s_home_snapshot.release_pending) {
++            s_home_snapshot.release_pending = 0;
++            if (s_home_snapshot.view_retry_pending) {
++                hb_home_apply_pending_snapshot();
++                hb_schedule_snapshot_release(self);
++            } else {
++                home_snapshot_release_after_quiet(&s_home_snapshot);
++            }
+         }
+         return 1;
+     }
+@@ -2161,6 +2306,8 @@ static int rawmsg_hook(void *self, void *msg)
+ #endif
+     if (r == HB_SILVER_RAWMSG_CLAIMED) {
+         if (!hb_refresh_apps(0)) return 1;
++        if (s_home_snapshot.active)
++            hb_schedule_snapshot_release(self);
+         /* ev = "sbitem.<sbid>.clicked"; sbid ("hb.<folder>") begins after "sbitem."
+          * (7 chars) and runs to ".clicked". Match it against the registry by sbid
+          * STRING (never a numeric index) — an app keeps its identity + home-screen
+@@ -2197,6 +2344,7 @@ static int action_hook(void *self, const char *name, void *msg)
+     /* Bluetooth serial link upkeep (hb_bt.h). This dispatch hook is the context n7airpods proved
+      * safe for L2CAP work. Cheap when idle; opens nothing until an app asks. */
+     bt_serial_poll();
++    hb_aap_poll();
+ 
+     /* (2) Once per boot: build every forwarding trampoline (in our .bss) from
+      * the verified 39A10023 stock prologue, then point the firmware entry at our
+@@ -2211,6 +2359,15 @@ static int action_hook(void *self, const char *name, void *msg)
+         hb_trace_log("DOCKFIX ", (uint32_t)dock_fix, 0);
+         hb_boot_report(0x154u, (uint32_t)bt_fix);
+         hb_boot_report(0x158u, (uint32_t)dock_fix);
++        {
++            int btl = btlog_install();
++            hb_trace_log("BTLOG   ", (uint32_t)btl, btlog_block());
++            hb_boot_report(0x14cu, btlog_block());
++        }
++        {
++            int did = did_spoof_install();
++            hb_trace_log("DIFIX   ", (uint32_t)did, 0);
++        }
+         hb_silver_patch_function_stock(ADDR_GETRESOURCE, (void *)&getres_hook,
+                                        s_getres_tramp,
+                                        GETRES_STOCK, sizeof GETRES_STOCK);
+@@ -2260,6 +2417,10 @@ static int action_hook(void *self, const char *name, void *msg)
+         save_last_trace();
+         int earpods_fix = hb_earpods_fix();
+         hb_trace_log("EARPODS ", (uint32_t)earpods_fix, 0);
++        int volume_sync = aap_volume_sync_init(earpods_fix != 0);
++        hb_trace_log("AVSYNCIN", (uint32_t)volume_sync, 0);
++        int stock_volume_sync = stock_volume_sync_init(earpods_fix != 0);
++        hb_trace_log("AVSTKINI", (uint32_t)stock_volume_sync, 0);
+     }
+ 
+     /* (3) Once per boot: register every app from the on-disk .app PACK. The pack
+@@ -2276,7 +2437,10 @@ static int action_hook(void *self, const char *name, void *msg)
+          * those reads share hb_fs's deliberately single-operation cache. */
+         char dc[4] = {0};
+         int dc_idx = -1;
+-        if (hb_fs_read(DEVCOLOR_PATH, dc, sizeof dc - 1) > 0 &&
++        uint32_t dc_size = hb_fs_read(DEVCOLOR_PATH, dc, sizeof dc - 1);
++        if (!dc_size)
++            dc_size = hb_fs_read(THEMER_DEVCOLOR_PATH, dc, sizeof dc - 1);
++        if (dc_size > 0 &&
+             dc[0] >= '0' && dc[0] <= '9') {
+             dc_idx = dc[0] - '0';
+             if (dc[1] >= '0' && dc[1] <= '9')
+@@ -2306,6 +2470,7 @@ static int action_hook(void *self, const char *name, void *msg)
+              * not held), pivot straight into iOS BEFORE registering Home items so
+              * RetailOS's exact device-color Apple boot logo stays untouched on screen. */
+             hb_try_preboot_ios(pack, s_files, dc_idx);
++            home_snapshot_prepare(&s_home_snapshot);
+             g_launch_count = hb_app_register_pack(pack,
+                                 hb_os_alloc,    /* nothrow; every callee NULL-checks */
+                                 (void (*)(const char *, uint32_t, uint32_t))&hb_trace_log,
+@@ -2331,6 +2496,14 @@ static int action_hook(void *self, const char *name, void *msg)
+         if (dc_idx >= 0)
+             hb_trace_log("DEVCOLOR", (uint32_t)dc_idx,
+                          (uint32_t)hb_devcolor_get());
++        hb_home_apply_wallpaper();
++        if (pack && g_launch_count > 0) {
++            hb_home_apply_pending_snapshot();
++            if (s_home_snapshot.active)
++                hb_schedule_snapshot_release(self);
++        } else if (s_home_snapshot.active) {
++            home_snapshot_cancel(&s_home_snapshot);
++        }
+         s_refreshing = 0;
+         if (hb_fs_exists("/Apps/.autolaunch"))
+             hb_schedule_app_refresh(self);
+@@ -3394,6 +3567,14 @@ void payload_entry(void *image_base, uint32_t image_span, uint32_t resident_vers
+     s_shared.magic   = HB_SHARED_MAGIC;
+     s_shared.version = HB_SHARED_VERSION;
+     s_shared.trace   = hb_trace_log;
++    if (!hb_home_snapshot_configure(&s_home_snapshot, hb_postpone_snapshot_release,
++                                    hb_registered_snapshot_id)) {
++        hb_trace_log("SNAPCFG!", 0, 0);
++        return;
++    }
++    s_shared.home_snapshot.version = HB_HOME_SNAPSHOT_SERVICE_VERSION;
++    s_shared.home_snapshot.validate = hb_home_snapshot_validate_id;
++    s_shared.home_snapshot.restore = hb_home_snapshot_restore_now;
+     s_shared.screenshot_mode = 1;      /* default Screenshot; the app sets mode 0/1/2 */
+     s_shared.net.get   = hb_net_get;
+     s_shared.net.magic = HB_NET_SLOT_MAGIC;
+@@ -3403,6 +3584,7 @@ void payload_entry(void *image_base, uint32_t image_span, uint32_t resident_vers
+     s_shared.bt.get   = bt_serial_api;
+     s_shared.bt.magic = HB_BT_SLOT_MAGIC;
+     hb_shared = &s_shared;
++    hb_aap_init();
+ 
+     /* Find the previous boot's ring (DRAM survives a panic reboot) before our
+      * own ring is stamped; action_hook writes the copy to disk. */
+@@ -3423,11 +3605,15 @@ void payload_entry(void *image_base, uint32_t image_span, uint32_t resident_vers
+         s_prev_found = 1;
+     }
+     hb_trace_attach(s_trace_ring, seq + 1u);
++    s_shared.trace = hb_resident_trace;
+     hb_boot_report(0x150u, (uint32_t)(uintptr_t)s_trace_ring);
+     hb_trace_log("RESENTRY", (uint32_t)(uintptr_t)&payload_entry, seq + 1u);
+     hb_trace_log("PREVRING", (uint32_t)(uintptr_t)prev, seq);
++    if (hb_home_plist_probes_install()) {
++        __sync_synchronize();
++        s_shared.home_snapshot.magic = HB_HOME_SNAPSHOT_SERVICE_MAGIC;
++    }
+     hb_silver_rawmsg_trace = hb_trace_log;
+-
+     /* Our bitmap-cache entries can only be live if this image ran before in
+      * this boot (not expected: the loader runs us once). If the cache was reset
+      * by a reboot, clear any stale resolver pointer; registration re-installs it. */

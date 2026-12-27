@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.1.3 - NanoApps 31946cd with compatibility changes (#7)
+
+- Add stock-path AirPods volume-swipe synchronization to the working resident, enabled by default with an opt-out.
+  It does not intercept AVRCP commands or alter play/pause and skip handling.
+- Keep the NanoApps base at 31946cd. USB app updates leave the resident in place. A combined USB update
+  requires an exact external backup and refuses to downgrade the installed resident.
+- Require a resident-owned AirPods channel for volume updates. Drop queued changes on disconnect and
+  let the off marker override legacy sync.
+- Retry Home view refreshes at most 20 times after loading a layout. Resume saves after failed recovery
+  or a missing timer. Replacing an unknown resident can still remove its modifications.
+- Add a matching app/resident prebuilt ZIP and a developer source ZIP. Both include verified Apple artwork.
+  Limit developer ZIPs to the tracked files in the release manifest.
+- Verified an upgrade from 0.1.2 and AirPods connection on one nano. On first connection the page can briefly
+  show placeholder images until the model is identified.
+
+## Unreleased extension work
+
+- Build an experimental relocatable bridge that preserves the existing resident entry and trace callback.
+  It exposes either of two compatible legacy AirPods state layouts through a versioned query and does not
+  initialize a transport or install hooks when no compatible state is found.
+- Add offline resident composition, duplicate-marker rejection, bounded shared-state checks, and synthetic
+  emulator tests. These do not establish device compatibility.
+- Preserve the build-only extension workflow as `install-extension.sh`; it does not publish to a device.
+- Keep upstream 0.1.2 installer sources separately from the experimental extension sources.
+
 ## 0.1.2 - NanoApps 31946cd
 
 - Default to the prebuilt app and resident. Running `./install.sh` verifies and extracts the ZIP for manual copying.

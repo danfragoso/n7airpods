@@ -15,9 +15,13 @@ It is an app for [NanoApps](https://github.com/nfzerox/NanoApps), plus a few res
 AirPods control protocol (AAP) over the nano's own Bluetooth. Nothing runs on the AirPods and nothing is needed
 from an iPhone.
 
-> **Experimental.** This patches the nano's Bluetooth handling at run time and replaces NanoApps' resident. It has
-> been tested on one iPod nano and one pair of AirPods, and during development it crashed the nano more than once
+> **Experimental.** The optional resident patches the nano's Bluetooth handling at run time. Earlier versions
+> were tested on one nano and one pair of AirPods, and during development the nano crashed more than once
 > before the design settled. Read [Install](#install) before you start. This project is not affiliated with Apple.
+>
+> Version 1.1.3 integrates stock-path AirPods swipe volume sync, enabled by default. It changes the nano's actual
+> volume. The matching app and resident were tested on one nano. Replacing a modified resident can remove Themer, Layouts, or other
+> changes. Preserve an exact recovery backup and validate compatibility before installing.
 
 ## What it does
 
@@ -28,6 +32,8 @@ from an iPhone.
 - **Noise control**: Off, Transparency, Adaptive and Noise Cancellation, for the models that have them. The page
   follows changes made on the buds too (a stem squeeze moves the highlight).
 - **Settings**: Conversation Awareness and Noise Cancellation with One AirPod, for the models that have them.
+- **Volume swipe**: after connecting the AirPods control channel in the app, swipe notifications update
+  the nano's volume and slider. Disable it by creating `/Apps/Data/airpods-stock-volume-sync.off` and rebooting.
 - **About**: model, serial number and firmware, read from the AirPods.
 - **Only what your AirPods can do**: the page shows the rows the connected model supports, with the right
   pictures for each generation.
@@ -64,20 +70,27 @@ You need an iPod nano 7G that already runs NanoApps (follow
 [its README](https://github.com/nfzerox/NanoApps#download-and-install-nanoapps) first), and AirPods paired with the
 nano in its Bluetooth settings.
 
-### Prebuilt package (recommended)
+### Prebuilt package
 
-1. Download [n7airpods-0.1.2-prebuilt.zip](https://github.com/danfragoso/n7airpods/releases/download/v0.1.2/n7airpods-0.1.2-prebuilt.zip)
+The [1.1.3 release](https://github.com/danfragoso/n7airpods/releases/tag/v1.1.3) includes the Apple product
+images and icon described in [NOTICE.md](NOTICE.md). The installer checks the prebuilt ZIP against a pinned SHA-256 digest.
+
+1. Download [n7airpods-1.1.3-prebuilt.zip](https://github.com/danfragoso/n7airpods/releases/download/v1.1.3/n7airpods-1.1.3-prebuilt.zip)
    and unzip it. No compiler, Python or `ipodhax` is needed. On macOS or Linux, running `./install.sh`
    from this checkout downloads, verifies and extracts the same package locally.
-2. Connect the nano in disk mode. Back up `Library/resident.hbapp` and any existing
-   `Apps/AirPods.nanoapp` to your computer.
-3. Copy **AirPods.nanoapp** into the existing **Apps** folder and **resident.hbapp** into **Library**.
-   Replace only those two items. Keep all other apps and library files.
-4. Eject safely, disconnect and restart the nano to load the resident. Connect your AirPods and open AirPods.
+2. Back up `Library/resident.hbapp` and any existing `Apps/AirPods.nanoapp` to your computer.
+3. If the resident already provides the AirPods query service, copy only `AirPods.nanoapp` into **Apps**.
+   This preserves the installed resident. The stock NanoApps and 0.1.2 residents lack this service.
+4. For a first installation or a deliberate upgrade to the new volume feature, the matching resident is in
+   `Optional-Resident/resident.hbapp`. Copy it to `Library/resident.hbapp` along with the app update only if
+   you can replace the resident. Stop if you need an existing custom or newer resident preserved.
+5. Eject safely, disconnect and restart after a resident change. Connect your AirPods and open AirPods.
 
-The app and resident must be updated together. This package uses [NanoApps build 31946cd](https://github.com/nfzerox/NanoApps/releases/tag/build-31946cd88c9f54d0fd9f0f5517c1e78a2f99138e).
-Replacing a newer resident can undo newer features. This release was tested on a computer only.
-See [SHA256SUMS](https://github.com/danfragoso/n7airpods/releases/download/v0.1.2/SHA256SUMS) for the archive checksum.
+This package builds from NanoApps `31946cd` plus the AirPods, Layouts, and compatibility changes.
+The matching app and resident booted and connected to AirPods on one nano after an upgrade from 0.1.2.
+Layouts/AirPods injection fixtures passed in both orders; the original closed-source Themer was not tested.
+See [SHA256SUMS](https://github.com/danfragoso/n7airpods/releases/download/v1.1.3/SHA256SUMS)
+for the archive checksums.
 
 ### Build and install over USB (optional, macOS or Linux)
 
@@ -85,16 +98,41 @@ See [SHA256SUMS](https://github.com/danfragoso/n7airpods/releases/download/v0.1.
 git clone https://github.com/danfragoso/n7airpods.git
 cd n7airpods
 ./install.sh --build-only     # optional, writes nothing to the iPod
-./install.sh --from-source    # builds and installs, with restarts
+./install.sh --from-source    # USB app update for a resident with the query service
+# To explicitly replace the resident too, provide an exact backup stored off the iPod
+./install.sh --replace-resident /path/to/saved/resident.hbapp
 ```
 
+The USB installer requires a running NanoApps disk runtime. Even with `--yes`, the app update preserves
+the resident. Explicit replacement checks the backup against the installed bytes, validates both slots and
+refuses to downgrade a newer resident. It publishes the app and resident together with one backup receipt.
+
 NanoApps downloads build dependencies on the first run. Keep the nano connected until installation finishes.
-USB install backups are in `.nanoapps/build/install-backups`. Use `--nanoapps DIR` for a fresh checkout if
-an older checkout is pinned to another version. See `./install.sh --help` for options.
+USB install backups are in `.nanoapps-compatible/build/install-backups`. Use `--nanoapps DIR` for a fresh checkout if
+an older checkout is pinned to another version or has conflicting source edits; the installer refuses to overwrite
+modified overlay files. See `./install.sh --help` for options.
+
+To build the matching prebuilt and source ZIPs locally without writing to the iPod, run
+`python3 tools/package_release.py`. It creates `build/n7airpods-1.1.3-prebuilt.zip` and
+`build/packages/n7airpods-1.1.3-source.zip`, and refuses to replace existing release ZIPs. Set `NANOAPPS` to use
+another checkout. Both release scripts require and verify the Apple product images and icon. The source ZIP
+includes their sources and only files named in `tools/release-files.txt`. Add new release sources to this
+manifest and to Git. For a local build with generic artwork, use `./install.sh --build-only --no-apple-art`.
+
+### Experimental extension (offline only)
+
+`./install-extension.sh --build-only` builds the separately maintained query-based app and relocatable bridge
+against NanoApps `31946cd`; it does not write to the iPod. `--compose-resident BASE --composition-output OUT`
+creates an offline candidate at a new path. This bridge only exposes a compatible existing AirPods service; it
+does not install the volume fix or start a transport. Device publication, Themer, and both Layouts installation
+orders have not been validated. See [integration/README.md](integration/README.md).
+
+`python3 tools/package_airpods_release.py` builds an app-only ZIP and a source ZIP for this extension workflow,
+not the 1.1.3 replacement resident. The app-only ZIP cannot add AirPods support to an unknown resident.
 
 ### Updating and removing
 
-- To update, follow the prebuilt instructions with both files from the same release.
+- To update, follow the prebuilt instructions and keep the resident if it provides the service.
 - To roll back, restore both backups, removing `Apps/AirPods.nanoapp` if it was new. Eject and restart.
 - To rebuild and restore the stock resident, run `./install.sh --restore-stock`.
 
@@ -116,7 +154,8 @@ Unplug, and they reconnect.
 |---|---|
 | "Connect Your AirPods" although they are connected | The page needs the normal audio link first. Check Bluetooth settings, put the AirPods in and reconnect, then tap **Try Again**. |
 | "Connecting..." does not go away | Tap **Try Again**. After three failed attempts the resident waits until the link changes or you retry. Taking the AirPods out and in again, or reconnecting, restarts it. |
-| "Resident update needed" | The app is installed but the resident is not the patched one. Copy both files from the same release, eject and restart. |
+| Placeholder images and missing controls just after connecting | Give the AirPods a moment to report the model. The page updates automatically. |
+| "Resident update needed" | The resident lacks the query service. See [Install](#install) before replacing it. |
 | A switch snaps back with "Could not reach the AirPods" | The change could not be sent. Wait for the connection and try again. |
 | The switches do not reflect a change you made on your iPhone | The AirPods only announce their settings when they connect; nothing tells the nano about later changes. Reconnect to refresh. |
 | Case battery is dimmed or shows "-" | The case only advertises while its lid is open or it is charging; the page keeps the last level it saw. |
@@ -124,19 +163,23 @@ Unplug, and they reconnect.
 | `install.sh --from-source` reports "no iPod found" | Connect the iPod, wake it, and use a direct USB port. For "Input/output error" see NanoApps' README (`./start fsck`). |
 | Something else | Read the device's log: in `.nanoapps`, run `./start trace 200`. The Bluetooth flight recorder is read with `python3 tools/btlog.py` (see [tools/README.md](tools/README.md)). Open an issue with what you see. |
 
-For debugging, the resident looks for two optional marker files at the path `/Apps/Data/` on the iPod:
+For debugging, the resident looks for optional marker files at the path `/Apps/Data/` on the iPod:
 `btlog.off` turns the Bluetooth flight recorder off, and `did.on` turns on a Device-ID experiment that is off by
-default ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#safety-rules-the-code-follows)). I have not exercised either
-switch on a device.
+default. `airpods-stock-volume-sync.off` disables both stock and legacy volume sync, even with `avrcp-volume-sync.on` present.
+The bridge also stays inactive if the logger or EarPods volume hook is unavailable, the expected firmware bytes differ, or either legacy experimental AVRCP
+marker is present. Trace tags are `AVSTKINI`, `AVSTKVOL`, and `AVSTKERR`.
 
 ## Build, test, hack
 
 ```sh
-./install.sh --build-only          # patched NanoApps checkout in .nanoapps, app + resident built
+./install.sh --build-only          # matching app + resident, checkout in .nanoapps-compatible
+./install-extension.sh --build-only # experimental query-based app + bridge, checkout in .nanoapps
 tools/run_host_tests.sh            # AES and BLE parser unit tests, no iPod needed
-export SOURCE_DATE_EPOCH=1798126097  # resident version for v0.1.2
-python3 tools/prebuilt.py .nanoapps 0.1.2  # stage ZIP and SHA256SUMS in build/
-python3 tools/test_prebuilt.py .nanoapps build/n7airpods-0.1.2-prebuilt.zip
+# For Unicorn 2.1.4, build a separate extension that retains the functions the tests call
+make -C .nanoapps/apps/aap_extension BUILD=build/emulator EXTRA_CFLAGS=-fno-inline
+NANOAPPS=.nanoapps-compatible AAP_EXTENSION_BUILD=.nanoapps/apps/aap_extension/build/emulator \
+  python3 -m unittest discover -s tools
+python3 tools/package_release.py  # app, optional resident and source ZIPs
 tools/ui_preview/                  # render the page on the desktop (see tools/README.md)
 ```
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # ./install.sh                 download, verify and unpack the prebuilt files for manual copying
-# ./install.sh --from-source   build and install via USB (macOS/Linux)
+# ./install.sh --from-source   update just the app over USB (needs an AAP query service)
+# --replace-resident BACKUP    install matching resident too, given an exact local backup
 # ./install.sh --build-only    build locally without writing to the iPod
 # ./install.sh --restore-stock reinstall the unpatched NanoApps resident
 # --nanoapps DIR               choose a source checkout (implies --from-source)
@@ -9,27 +10,32 @@
 # -h, --help                   show this help
 set -euo pipefail
 
-VERSION=0.1.2
-PREBUILT_SHA256=c890d488be067134b4fc2e84650c4b0505e2a37781d1be088dfbb7c6685bce6e
+VERSION=1.1.3
+PREBUILT_SHA256=57592cdc7f8caffcac8892dd4a9bafa4eaa6653f22530816b72ba35d114b9e85
 SOURCE=0
 NANOAPPS_REPO="https://github.com/nfzerox/NanoApps.git"
-NANOAPPS_COMMIT="31946cd88c9f54d0fd9f0f5517c1e78a2f99138e"    # NanoApps release build
+NANOAPPS_COMMIT="31946cd88c9f54d0fd9f0f5517c1e78a2f99138e"
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-WORK="$HERE/.nanoapps"
+WORK="$HERE/.nanoapps-compatible"
 BUILD_ONLY=0
 ASSUME_YES=0
 RESTORE=0
+BACKUP=""
 
 say()  { printf '\033[1m==> %s\033[0m\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
 die()  { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "'$1' is required but not installed"; }
 
-usage() { sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
+        --replace-resident)
+            [ $# -ge 2 ] && [ -f "$2" ] || die "--replace-resident needs a local backup of Library/resident.hbapp"
+            BACKUP="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
+            SOURCE=1; shift 2 ;;
         --from-source)   SOURCE=1; shift ;;
         --nanoapps)      SOURCE=1; [ $# -ge 2 ] || die "--nanoapps needs a directory"; WORK="$2"; shift 2 ;;
         --build-only)    BUILD_ONLY=1; shift ;;
@@ -41,7 +47,20 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+if [ "$BUILD_ONLY" = 1 ] && { [ "$RESTORE" = 1 ] || [ -n "$BACKUP" ]; }; then
+    die "--build-only cannot be combined with a resident install"
+fi
+if [ "$RESTORE" = 1 ] && [ -n "$BACKUP" ]; then
+    die "choose either --restore-stock or --replace-resident"
+fi
+
+if [ ! -f "$HERE/app/aap_ctl/aap_art.c" ]; then
+    export APPLE_ART=0
+    note "Apple artwork is absent; using generic artwork."
+fi
+
 if [ "$SOURCE$BUILD_ONLY$RESTORE" = 000 ]; then
+    [ -n "$PREBUILT_SHA256" ] || die "No verified 1.1.3 release ZIP is published; use --build-only."
     need curl
     need unzip
     name="n7airpods-$VERSION-prebuilt.zip"
@@ -66,6 +85,9 @@ fi
 need git
 need python3
 need make
+need cmp
+need find
+need tar
 
 case "$(uname -s)" in
     Darwin|Linux) ;;
@@ -88,38 +110,43 @@ checkout() {   # checkout DIR
     fi
 }
 
-patch_file="$HERE/integration/nanoapps-aap.patch"
+compatible_sources="$HERE/integration/compatible"
+patch_file="$compatible_sources/nanoapps.patch"
 
 patched() { git -C "$1" apply --reverse --check "$patch_file" >/dev/null 2>&1; }
-patch_paths() { sed -n 's#^+++ b/##p' "$patch_file"; }      # the files the patch changes
+
+check_overlay() {
+    local source="$1" target="$2" file relative
+    while IFS= read -r file; do
+        relative="${file#"$source"/}"
+        if [ -L "$target/$relative" ] ||
+           { [ -e "$target/$relative" ] && ! cmp -s "$file" "$target/$relative"; }; then
+            die "refusing to overwrite modified source: $target/$relative
+       Use a clean checkout: --nanoapps <new directory>"
+        fi
+    done < <(find "$source" -type f ! -path "$source/build/*" -print)
+}
 
 overlay() {    # overlay DIR: patch + new files + the app
     local dir="$1"
+    check_overlay "$compatible_sources/sdk" "$dir/sdk"
+    check_overlay "$compatible_sources/system" "$dir/system"
+    check_overlay "$HERE/app/aap_ctl" "$dir/apps/aap_ctl"
     if patched "$dir"; then
         note "NanoApps patch already applied"
     elif git -C "$dir" apply --check "$patch_file" 2>/dev/null; then
         git -C "$dir" apply "$patch_file"
-        note "applied integration/nanoapps-aap.patch"
-    elif [ "$dir" = "$HERE/.nanoapps" ]; then
-        # our own checkout, patched by an older release: put the files the patch touches back, then apply it again
-        note "updating the patch (an older version of it was applied)"
-        git -C "$dir" checkout --quiet -- $(patch_paths)
-        git -C "$dir" apply --check "$patch_file" 2>/dev/null || die "integration/nanoapps-aap.patch does not apply to $dir; delete it and run again"
-        git -C "$dir" apply "$patch_file"
+        note "applied integration/compatible/nanoapps.patch"
     else
-        die "integration/nanoapps-aap.patch does not apply to $dir (files already edited by hand?).
-       Use a clean checkout: --nanoapps <new directory>"
+        die "integration/compatible/nanoapps.patch does not apply to $dir.
+       No files were reset. Use a clean checkout: --nanoapps <new directory>"
     fi
-    for f in aap_le.c aap_transport.c aes128.c aes128.h btlog.c did_spoof.c; do
-        cp "$HERE/integration/$f" "$dir/system/silver_resident/$f"
-    done
-    cp "$HERE/integration/hb_aap_shared.h" "$dir/sdk/hb_aap_shared.h"
+    (cd "$compatible_sources" && tar cf - sdk system) | (cd "$dir" && tar xf -)
     note "copied the resident modules"
     mkdir -p "$dir/apps/aap_ctl"
     if command -v rsync >/dev/null 2>&1; then
-        rsync -a --delete --exclude build "$HERE/app/aap_ctl/" "$dir/apps/aap_ctl/"
+        rsync -a --exclude build "$HERE/app/aap_ctl/" "$dir/apps/aap_ctl/"
     else
-        rm -rf "$dir/apps/aap_ctl"; mkdir -p "$dir/apps/aap_ctl"
         (cd "$HERE/app/aap_ctl" && tar cf - .) | (cd "$dir/apps/aap_ctl" && tar xf -)
     fi
     if [ "${APPLE_ART:-1}" = 0 ]; then rm -f "$dir/apps/aap_ctl/icon_art.png"; note "left out Apple's artwork (--no-apple-art)"; fi
@@ -171,27 +198,16 @@ if [ "$BUILD_ONLY" = 1 ]; then
     exit 0
 fi
 
-# Fail before changing the resident if app packaging dependencies are broken.
-(cd "$WORK" && python3 tools/build_apps.py --help >/dev/null) ||
-    die "Cannot load the NanoApps packager. Run ./install.sh for the prebuilt files."
-# --- install ----------------------------------------------------------------------------------------------
-confirm "This writes to the connected iPod nano 7G: it replaces NanoApps' resident with the patched one,
-installs the AirPods app, and restarts the iPod (twice). NanoApps keeps a backup of what it replaces in
-$WORK/build/install-backups. Keep the iPod connected until both steps are done."
+# The patched NanoApps installer validates the running runtime and optional
+# backup on the mounted volume, then publishes app and resident in one transaction.
+if [ -n "$BACKUP" ]; then
+    confirm "This installs AirPods and replaces the resident, removing any other resident modifications.
+This experimental build was tested on one nano. Keep your exact backup for rollback."
+else
+    confirm "This installs only AirPods. The current resident must already provide the AirPods query service.
+To install the matching resident too, cancel and use --replace-resident /path/to/backup.hbapp."
+fi
 
-say "Installing the patched resident (the iPod restarts)"
-(cd "$WORK" && ./start install --resident-only)
-
-say "Installing the AirPods app"
-sleep 8        # the iPod has to come back from its restart and show up on USB again
-ok=0
-for attempt in 1 2 3 4 5 6; do
-    if (cd "$WORK" && ./start install aap_ctl); then ok=1; break; fi
-    note "attempt $attempt failed (the iPod may still be restarting); waiting..."
-    sleep 6
-done
-[ "$ok" = 1 ] || die "the app did not install. The resident is already updated; run ./install.sh --from-source again."
-
+(cd "$WORK" && N7AIRPODS_BACKUP="$BACKUP" ./start install aap_ctl)
 say "Done."
 note "On the iPod: pair your AirPods in Settings if you have not, connect them, then open the AirPods app."
-note "If something looks wrong, see the Troubleshooting section of the README."

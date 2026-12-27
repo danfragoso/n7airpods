@@ -15,19 +15,14 @@
 #include "hb_prefs.h"
 #include "hb_shared.h"
 #include "hb_aap_shared.h"
+#include "aap_resident.h"
 #include "lvgl/lvgl.h"
 #include "aap_ui.h"
 
 /* ---- resident-owned transport state ---- */
 static hb_aap_state_t *transport(void)
 {
-    if (!hb_shared || hb_shared->magic != HB_SHARED_MAGIC) return 0;
-    if (hb_shared->aap_magic != HB_AAP_SHARED_MAGIC) return 0;
-    hb_aap_state_t *s = (hb_aap_state_t *)hb_shared->aap_state;
-    if (!s || s->magic != HB_AAP_SHARED_MAGIC || s->abi != HB_AAP_SHARED_ABI ||
-        s->size != sizeof(hb_aap_state_t))
-        return 0;
-    return s;
+    return aap_resident_transport(hb_shared);
 }
 
 /* ---- intents (called from touch handlers: record only) ---- */

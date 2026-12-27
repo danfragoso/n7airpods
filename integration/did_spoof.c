@@ -14,8 +14,8 @@
  * and OI_DI_Register copies the fields into SDP attributes 0x0201/0x0202/0x0203/0x0204/0x0205 at once.
  * AirPods read this record. LibrePods found that vendor 0x004C with source 1 (Bluetooth SIG) makes them
  * treat the host as an Apple device and unlock extra features (their change: BTA_DmSetLocalDiRecord,
- * vendor = 0x004C, vendor_id_source = 0x0001, nothing else). This does the same one step earlier: it
- * edits those two fields in the caller's record and then runs the stock function unchanged.
+ * vendor = 0x004C, vendor_id_source = 0x0001, nothing else). This edits those two fields in the
+ * caller's record before the stock function only when no prior resident hook is present.
  *
  * Every boot's stack start passes through here (the stack restarts whenever USB mode toggles), so it takes
  * effect on the next plug/unplug cycle. The remote may cache what it read when it paired; if so, forget
@@ -25,14 +25,14 @@
  * and the link behaved the same, so it unlocks nothing the page uses. The toggles that "did not work" were
  * working all along (see aap_send_ctl). OFF BY DEFAULT now; it only logs the record.
  *
- * Opt in: create /Apps/Data/did.on and reboot (the record is then changed).
+ * Opt in: create /Apps/Data/did.on and reboot. If another resident hook is chained, spoofing stays off.
  * Marks on the flight recorder: DIREG (as the stack built it: vendor<<16|source, product<<16|version),
  * DIREG2 (what was registered).
  */
 #include "hb_sdk.h"
 #include "hb_heap.h"
 #include "hb_silver_uitask.h"
-#include "compat_fixes.h"
+#include "aap_extension.h"
 #include <string.h>
 
 #define DI_FN         0x080f34c0u
@@ -65,19 +65,20 @@ static int di_hook(volatile uint16_t *rec, void *handle)
     return s_di_orig(rec, handle);
 }
 
-/* 0 = patched and spoofing, 1 = stock bytes did not match, 2 = logging only (default) */
+static void did_prepare(void *previous, int chained, void *context)
+{
+    s_di_orig = (di_fn)previous;
+    s_di_spoof = (*(const int *)context && !chained) ? 1u : 0u;
+}
+
+/* Spoofing is suppressed when it would change data before an existing resident hook. */
 int did_spoof_install(void)
 {
-    const uint8_t *p = (const uint8_t *)DI_FN;
-    int stock = memcmp(p, DI_STOCK, DI_NSTOCK) == 0;
-    int stale = p[0] == 0xdf && p[1] == 0xf8 && p[2] == 0x00 && p[3] == 0xf0;   /* absolute jump left by an earlier boot */
-    if (!stock && !stale) return 1;
     int on = hb_fs_exists(DI_ON_PATH);
-    s_di_spoof = on ? 1u : 0u;
-    s_di_orig = (di_fn)((uintptr_t)s_di_tramp | 1u);
-    void *t = hb_silver_patch_function_abs_stock(DI_FN, (void *)(uintptr_t)&di_hook, s_di_tramp, DI_STOCK, DI_NSTOCK);
-    if (!t) return 1;
-    return on ? 0 : 2;
+    if (!aap_chain_function_abs(DI_FN, (void *)(uintptr_t)&di_hook,
+                                s_di_tramp, DI_STOCK, DI_NSTOCK, did_prepare, &on))
+        return 1;
+    return s_di_spoof ? 0 : 2;
 }
 
 unsigned did_spoof_calls(void) { return s_di_calls; }
