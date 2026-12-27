@@ -21,7 +21,7 @@
 set -euo pipefail
 
 NANOAPPS_REPO="https://github.com/nfzerox/NanoApps.git"
-NANOAPPS_COMMIT="da072f0159c5c1af324c8a679cc618624fa9007a"    # NanoApps release build
+NANOAPPS_COMMIT="31946cd88c9f54d0fd9f0f5517c1e78a2f99138e"    # NanoApps release build
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="$HERE/.nanoapps"

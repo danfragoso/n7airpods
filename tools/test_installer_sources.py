@@ -1,12 +1,17 @@
 import os
 from pathlib import Path
+import runpy
+import struct
 import subprocess
+import sys
+from types import SimpleNamespace
+from unittest import mock
 import tempfile
 import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PIN = "da072f0159c5c1af324c8a679cc618624fa9007a"
+PIN = "31946cd88c9f54d0fd9f0f5517c1e78a2f99138e"
 
 
 class CompatibleInstallerTests(unittest.TestCase):
@@ -36,12 +41,18 @@ mkdir -p "$3/build"
 printf resident > "$3/build/silver_resident.hbapp"
 """)
         self.write_executable(self.checkout / "start", """#!/bin/sh
+if [ "$1" = install ]; then
+    printf '%s|%s\\n' "$*" "$N7AIRPODS_BACKUP" >> "$INSTALL_CALLS"
+    exit 0
+fi
 mkdir -p apps/aap_ctl/build
 printf app > apps/aap_ctl/build/aap_ctl.hbapp
 """)
         self.env = os.environ.copy()
         self.env["PATH"] = str(self.bin) + os.pathsep + self.env["PATH"]
         self.env["GIT_CALLS"] = str(root / "git-calls")
+        self.calls = root / "install-calls"
+        self.env["INSTALL_CALLS"] = str(self.calls)
 
     @staticmethod
     def write_executable(path, content):
@@ -53,6 +64,20 @@ printf app > apps/aap_ctl/build/aap_ctl.hbapp
             [str(ROOT / "install.sh"), "--build-only", "--nanoapps", str(self.checkout)],
             text=True, capture_output=True, env=self.env,
         )
+
+    def test_usb_defaults_to_app_only_and_requires_explicit_backup_for_replacement(self):
+        command = [str(ROOT / "install.sh"), "--yes", "--nanoapps", str(self.checkout)]
+        backup = self.checkout.parent / "saved resident.hbapp"
+        backup.write_bytes(b"backup")
+        for args in (["--replace-resident"], ["--build-only", "--restore-stock"],
+                     ["--replace-resident", str(backup), "--build-only"]):
+            result = subprocess.run(command + args, env=self.env, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.calls.exists())
+        for args in ([], ["--replace-resident", str(backup)]):
+            subprocess.run(command + args, check=True, env=self.env, capture_output=True)
+        self.assertEqual(self.calls.read_text().splitlines(),
+                         ["install aap_ctl|", f"install aap_ctl|{backup}"])
 
     def test_build_uses_matching_compatible_sources(self):
         result = self.run_installer()
@@ -87,6 +112,72 @@ printf app > apps/aap_ctl/build/aap_ctl.hbapp
         self.assertIn("refusing to overwrite modified source", result.stderr)
         self.assertEqual(source.read_text(), "local changes")
         self.assertNotIn("apply", Path(self.env["GIT_CALLS"]).read_text())
+
+
+@unittest.skipUnless(os.environ.get("NANOAPPS"), "set NANOAPPS to the built compatible checkout")
+class ResidentGuardTests(unittest.TestCase):
+    def setUp(self):
+        nano = Path(os.environ["NANOAPPS"]).resolve()
+        with mock.patch.object(sys, "path", sys.path.copy()):
+            self.deploy = runpy.run_path(str(nano / "start"))["_install_disk"]
+            from wrap_resident_slot import wrap_slot
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.volume = self.root / "volume"
+        self.current = self.volume / "Library/resident.hbapp"
+        self.current.parent.mkdir(parents=True)
+        self.saved = self.root / "backup.hbapp"
+        resident = Path("system/silver_resident/build/silver_resident.hbapp")
+        (self.root / resident).parent.mkdir(parents=True)
+        image = (nano / resident).read_bytes()
+        (self.root / resident).write_bytes(image)
+        self.previous = wrap_slot(image, 100)
+        self.future = wrap_slot(image, 300)
+        self.current.write_bytes(self.previous)
+        self.saved.write_bytes(self.previous)
+        report = bytearray(512)
+        struct.pack_into("<I", report, 0x2C, 0x32505452)
+        struct.pack_into("<3I", report, 0x160, 2, 4, 0x4449534B)
+        self.tr = SimpleNamespace(mode="local", darwin=True, peek=lambda *_: report,
+                                  mac=SimpleNamespace(mount=lambda: self.volume))
+        # Stop at the first publication call. No USB or real filesystem install.
+        self.publish = mock.Mock(side_effect=StopIteration)
+        self.firmware = mock.Mock(side_effect=AssertionError("unexpected firmware setup"))
+
+    def deploy_with(self, backup):
+        with mock.patch.dict(os.environ, N7AIRPODS_BACKUP=str(backup), SOURCE_DATE_EPOCH="200"), \
+             mock.patch.dict(self.deploy.__globals__, ROOT=self.root,
+                             install_app_files=self.publish, setup_firmware=self.firmware):
+            self.deploy(self.tr, self.root, False, False)
+
+    def test_app_install_passes_no_resident(self):
+        with self.assertRaises(StopIteration):
+            self.deploy_with("")
+        self.assertIsNone(self.publish.call_args.args[3])
+
+    def test_unknown_runtime_blocks_firmware_setup(self):
+        self.tr.peek = lambda *_: b""
+        with self.assertRaisesRegex(SystemExit, "running NanoApps"):
+            self.deploy_with("")
+        self.publish.assert_not_called()
+
+    def test_replacement_requires_exact_external_backup_and_no_downgrade(self):
+        with self.assertRaisesRegex(SystemExit, "off the iPod"):
+            self.deploy_with(self.current)
+        self.current.write_bytes(self.future)
+        with self.assertRaisesRegex(SystemExit, "does not match"):
+            self.deploy_with(self.saved)
+        self.saved.write_bytes(self.future)
+        with self.assertRaisesRegex(SystemExit, "downgrade"):
+            self.deploy_with(self.saved)
+        self.publish.assert_not_called()
+        self.current.write_bytes(self.previous)
+        self.saved.write_bytes(self.previous)
+        with self.assertRaises(StopIteration):
+            self.deploy_with(self.saved)
+        from wrap_resident_slot import validate_slot
+        self.assertEqual(validate_slot(self.publish.call_args.args[3].read_bytes())[1], 200)
 
 
 if __name__ == "__main__":

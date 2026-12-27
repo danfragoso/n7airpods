@@ -1,9 +1,11 @@
 # Changelog
 
-## 1.1.3 - NanoApps da072f0 with compatibility changes
+## 1.1.3 - NanoApps 31946cd with compatibility changes
 
 - Add stock-path AirPods volume-swipe synchronization to the working resident, enabled by default with an opt-out.
   It does not intercept AVRCP commands or alter play/pause and skip handling.
+- Keep the NanoApps base at 31946cd. USB app updates leave the resident in place. A combined USB update
+  requires an exact external backup and refuses to downgrade the installed resident.
 - Preserve the working resident's snapshot service and other compatibility changes. Replacing an unknown resident
   can still remove its modifications.
 - Add a matching app/resident prebuilt ZIP and a developer source ZIP. The new resident and default-on behavior

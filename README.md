@@ -15,7 +15,7 @@ It is an app for [NanoApps](https://github.com/nfzerox/NanoApps), plus a few res
 AirPods control protocol (AAP) over the nano's own Bluetooth. Nothing runs on the AirPods and nothing is needed
 from an iPhone.
 
-> **Experimental.** This patches the nano's Bluetooth handling at run time and replaces NanoApps' resident. It has
+> **Experimental.** The optional resident patches the nano's Bluetooth handling at run time. It has
 > been tested on one iPod nano and one pair of AirPods, and during development it crashed the nano more than once
 > before the design settled. Read [Install](#install) before you start. This project is not affiliated with Apple.
 >
@@ -81,14 +81,15 @@ checksum update before publication.
 1. Download [n7airpods-1.1.3-prebuilt.zip](https://github.com/danfragoso/n7airpods/releases/download/v1.1.3/n7airpods-1.1.3-prebuilt.zip)
    and unzip it. No compiler, Python or `ipodhax` is needed. On macOS or Linux, running `./install.sh`
    from this checkout downloads, verifies and extracts the same package locally.
-2. Connect the nano in disk mode. Back up `Library/resident.hbapp` and any existing
-   `Apps/AirPods.nanoapp` to your computer.
-3. Copy **AirPods.nanoapp** into the existing **Apps** folder and **resident.hbapp** into **Library**.
-   Replace only those two items. Keep all other apps and library files.
-4. Eject safely, disconnect and restart the nano to load the resident. Connect your AirPods and open AirPods.
+2. Back up `Library/resident.hbapp` and any existing `Apps/AirPods.nanoapp` to your computer.
+3. If the resident already provides the AirPods query service, copy only `AirPods.nanoapp` into **Apps**.
+   This preserves the installed resident. The stock NanoApps and 0.1.2 residents lack this service.
+4. For a first installation or a deliberate upgrade to the new volume feature, the matching resident is in
+   `Optional-Resident/resident.hbapp`. Copy it to `Library/resident.hbapp` along with the app update only if
+   you can replace the resident. Stop if you need an existing custom or newer resident preserved.
+5. Eject safely, disconnect and restart after a resident change. Connect your AirPods and open AirPods.
 
-The app and resident must be updated together. This package builds from NanoApps `da072f0` plus the working
-resident's AirPods, Layouts, and compatibility changes. Replacing another resident can undo its modifications.
+This package builds from NanoApps `31946cd` plus the AirPods, Layouts, and compatibility changes.
 The earlier opt-in build worked on one device; the combined default-on release was tested on a computer only.
 Layouts/AirPods injection fixtures passed in both orders; the original closed-source Themer was not tested.
 Once published, see [SHA256SUMS](https://github.com/danfragoso/n7airpods/releases/download/v1.1.3/SHA256SUMS)
@@ -100,8 +101,14 @@ for the archive checksum.
 git clone https://github.com/danfragoso/n7airpods.git
 cd n7airpods
 ./install.sh --build-only     # optional, writes nothing to the iPod
-./install.sh --from-source    # builds and installs, with restarts
+./install.sh --from-source    # USB app update for a resident with the query service
+# To explicitly replace the resident too, provide an exact backup stored off the iPod
+./install.sh --replace-resident /path/to/saved/resident.hbapp
 ```
+
+The USB installer requires a running NanoApps disk runtime. Even with `--yes`, the app update preserves
+the resident. Explicit replacement checks the backup against the installed bytes, validates both slots and
+refuses to downgrade a newer resident. It publishes the app and resident together with one backup receipt.
 
 NanoApps downloads build dependencies on the first run. Keep the nano connected until installation finishes.
 USB install backups are in `.nanoapps-compatible/build/install-backups`. Use `--nanoapps DIR` for a fresh checkout if
@@ -117,7 +124,7 @@ generic artwork fallback.
 ### Experimental extension (offline only)
 
 `./install-extension.sh --build-only` builds the separately maintained query-based app and relocatable bridge
-against NanoApps `da072f0`; it does not write to the iPod. `--compose-resident BASE --composition-output OUT`
+against NanoApps `31946cd`; it does not write to the iPod. `--compose-resident BASE --composition-output OUT`
 creates an offline candidate at a new path. This bridge only exposes a compatible existing AirPods service; it
 does not install the volume fix or start a transport. Device publication, Themer, and both Layouts installation
 orders have not been validated. See [integration/README.md](integration/README.md).
@@ -127,7 +134,7 @@ not the 1.1.3 replacement resident. The app-only ZIP cannot add AirPods support 
 
 ### Updating and removing
 
-- To update, follow the prebuilt instructions with both files from the same release.
+- To update, follow the prebuilt instructions and keep the resident if it provides the service.
 - To roll back, restore both backups, removing `Apps/AirPods.nanoapp` if it was new. Eject and restart.
 - To rebuild and restore the stock resident, run `./install.sh --restore-stock`.
 
@@ -149,7 +156,7 @@ Unplug, and they reconnect.
 |---|---|
 | "Connect Your AirPods" although they are connected | The page needs the normal audio link first. Check Bluetooth settings, put the AirPods in and reconnect, then tap **Try Again**. |
 | "Connecting..." does not go away | Tap **Try Again**. After three failed attempts the resident waits until the link changes or you retry. Taking the AirPods out and in again, or reconnecting, restarts it. |
-| "Resident update needed" | The app is installed but the resident is not the patched one. Copy both files from the same release, eject and restart. |
+| "Resident update needed" | The resident lacks the query service. See [Install](#install) before replacing it. |
 | A switch snaps back with "Could not reach the AirPods" | The change could not be sent. Wait for the connection and try again. |
 | The switches do not reflect a change you made on your iPhone | The AirPods only announce their settings when they connect; nothing tells the nano about later changes. Reconnect to refresh. |
 | Case battery is dimmed or shows "-" | The case only advertises while its lid is open or it is charging; the page keeps the last level it saw. |

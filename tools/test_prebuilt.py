@@ -15,9 +15,9 @@ with tempfile.TemporaryDirectory() as temp:
     with zipfile.ZipFile(sys.argv[2]) as z:
         assert set(z.namelist()) == {
             "Apps/AirPods.nanoapp/" + f for f in ("app.hbapp", "icon.bin", "manifest.napp")
-        } | {"Library/resident.hbapp", "READ-ME-FIRST.txt"}
+        } | {"Optional-Resident/resident.hbapp", "READ-ME-FIRST.txt"}
         z.extractall(disk)
-    resident = disk / "Library/resident.hbapp"
+    resident = disk / "Optional-Resident/resident.hbapp"
     binary, version = validate_slot(resident.read_bytes())
     assert version and binary == (nano / "system/silver_resident/build/silver_resident.hbapp").read_bytes()
     apps = folder_apps(disk / "Apps", strict=True)
@@ -29,6 +29,8 @@ with tempfile.TemporaryDirectory() as temp:
     other.write_text("keep")
     for attempt in range(2):
         (volume / "Library/resident.hbapp").write_bytes(b"old")
+        install(disk / "Apps", volume, root / "backup")
+        assert (volume / "Library/resident.hbapp").read_bytes() == b"old"
         install(disk / "Apps", volume, root / "backup", resident)
         assert folder_apps(volume / "Apps", strict=True) == apps
         assert (volume / "Library/resident.hbapp").read_bytes() == resident.read_bytes()

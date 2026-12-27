@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # ./install.sh                 download, verify and unpack the prebuilt files for manual copying
-# ./install.sh --from-source   build and install via USB (macOS/Linux)
+# ./install.sh --from-source   update just the app over USB (needs an AAP query service)
+# --replace-resident BACKUP    install matching resident too, given an exact local backup
 # ./install.sh --build-only    build locally without writing to the iPod
 # ./install.sh --restore-stock reinstall the unpatched NanoApps resident
 # --nanoapps DIR               choose a source checkout (implies --from-source)
@@ -10,26 +11,31 @@
 set -euo pipefail
 
 VERSION=1.1.3
-PREBUILT_SHA256=7e0097f93053f5c2aff9e36880c69167977a4c7911b0df7b06ab756d75ab55b6
+PREBUILT_SHA256=
 SOURCE=0
 NANOAPPS_REPO="https://github.com/nfzerox/NanoApps.git"
-NANOAPPS_COMMIT="da072f0159c5c1af324c8a679cc618624fa9007a"
+NANOAPPS_COMMIT="31946cd88c9f54d0fd9f0f5517c1e78a2f99138e"
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="$HERE/.nanoapps-compatible"
 BUILD_ONLY=0
 ASSUME_YES=0
 RESTORE=0
+BACKUP=""
 
 say()  { printf '\033[1m==> %s\033[0m\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
 die()  { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "'$1' is required but not installed"; }
 
-usage() { sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
+        --replace-resident)
+            [ $# -ge 2 ] && [ -f "$2" ] || die "--replace-resident needs a local backup of Library/resident.hbapp"
+            BACKUP="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
+            SOURCE=1; shift 2 ;;
         --from-source)   SOURCE=1; shift ;;
         --nanoapps)      SOURCE=1; [ $# -ge 2 ] || die "--nanoapps needs a directory"; WORK="$2"; shift 2 ;;
         --build-only)    BUILD_ONLY=1; shift ;;
@@ -40,6 +46,13 @@ while [ $# -gt 0 ]; do
         *)               die "unknown option: $1 (try --help)" ;;
     esac
 done
+
+if [ "$BUILD_ONLY" = 1 ] && { [ "$RESTORE" = 1 ] || [ -n "$BACKUP" ]; }; then
+    die "--build-only cannot be combined with a resident install"
+fi
+if [ "$RESTORE" = 1 ] && [ -n "$BACKUP" ]; then
+    die "choose either --restore-stock or --replace-resident"
+fi
 
 if [ ! -f "$HERE/app/aap_ctl/aap_art.c" ]; then
     export APPLE_ART=0
@@ -185,27 +198,16 @@ if [ "$BUILD_ONLY" = 1 ]; then
     exit 0
 fi
 
-# Fail before changing the resident if app packaging dependencies are broken.
-(cd "$WORK" && python3 tools/build_apps.py --help >/dev/null) ||
-    die "Cannot load the NanoApps packager. Run ./install.sh for the prebuilt files."
-# --- install ----------------------------------------------------------------------------------------------
-confirm "This replaces the connected iPod's resident and may remove existing modifications.
-The combined build has not been tested on hardware. Back up the exact resident and apps first.
-It installs the AirPods app and restarts the iPod. Keep it connected until both steps are done."
+# The patched NanoApps installer validates the running runtime and optional
+# backup on the mounted volume, then publishes app and resident in one transaction.
+if [ -n "$BACKUP" ]; then
+    confirm "This installs AirPods and replaces the resident, removing any other resident modifications.
+The combined build needs hardware validation. Keep your exact backup for rollback."
+else
+    confirm "This installs only AirPods. The current resident must already provide the AirPods query service.
+To install the matching resident too, cancel and use --replace-resident /path/to/backup.hbapp."
+fi
 
-say "Installing the patched resident (the iPod restarts)"
-(cd "$WORK" && ./start install --resident-only)
-
-say "Installing the AirPods app"
-sleep 8        # the iPod has to come back from its restart and show up on USB again
-ok=0
-for attempt in 1 2 3 4 5 6; do
-    if (cd "$WORK" && ./start install aap_ctl); then ok=1; break; fi
-    note "attempt $attempt failed (the iPod may still be restarting); waiting..."
-    sleep 6
-done
-[ "$ok" = 1 ] || die "the app did not install. The resident is already updated; run ./install.sh --from-source again."
-
+(cd "$WORK" && N7AIRPODS_BACKUP="$BACKUP" ./start install aap_ctl)
 say "Done."
 note "On the iPod: pair your AirPods in Settings if you have not, connect them, then open the AirPods app."
-note "If something looks wrong, see the Troubleshooting section of the README."

@@ -3,7 +3,7 @@
 This directory is the source for the AirPods relocatable resident extension. `install-extension.sh` copies it into a pinned
 NanoApps checkout for compilation; it no longer adds AirPods code to `system/silver_resident.c` or builds a
 replacement resident. The 1.1.3 installer instead uses `compatible/` to build the working resident's AirPods and
-snapshot services against NanoApps `da072f0`. The archived `upstream/` sources are from 0.1.2 and are not used by
+snapshot services against NanoApps `31946cd`. The archived `upstream/` sources are from 0.1.2 and are not used by
 the 1.1.3 installer. The stock-path volume bridge is enabled by default and can be disabled with
 `/Apps/Data/airpods-stock-volume-sync.off`.
 

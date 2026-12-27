@@ -486,11 +486,42 @@ index 89fa53e..71e407d 100644
  
  /*
   * Pre-create enough empty springboard pages to hold `extra_items` new items,
+diff --git a/start b/start
+index 0fbb38c..7549f7a 100755
+--- a/start
++++ b/start
+@@ -1059,6 +1059,26 @@ def _install_disk(tr, src, data, data_force):
+             else:
+                 tr.sh(_fat_mount_prep(tr.dev(), tr.part(), tr.mnt()))
+                 mount = Path(tr.mnt())
++        if "N7AIRPODS_BACKUP" in os.environ:
++            # A failed runtime query must never turn an app update into firmware setup.
++            if not runtime_ready or loader or getattr(tr, "install_resident", None):
++                raise SystemExit("AirPods requires a running NanoApps disk runtime")
++            backup = os.environ["N7AIRPODS_BACKUP"]
++            if backup:
++                from wrap_resident_slot import validate_slot, wrap_slot
++                current = mount / "Library/resident.hbapp"
++                saved = Path(backup).resolve()
++                if mount.resolve() in saved.parents or saved.samefile(current):
++                    raise SystemExit("Keep the resident backup off the iPod")
++                previous = current.read_bytes()
++                if saved.read_bytes() != previous:
++                    raise SystemExit("Backup does not match the installed resident")
++                slot = wrap_slot((ROOT / "system/silver_resident/build/silver_resident.hbapp").read_bytes())
++                if validate_slot(previous)[1] > validate_slot(slot)[1]:
++                    raise SystemExit("Refusing to downgrade the installed resident")
++                tr.install_resident = ROOT / "build/airpods/resident.hbapp"
++                tr.install_resident.parent.mkdir(parents=True, exist_ok=True)
++                tr.install_resident.write_bytes(slot)
+         if not loader and not runtime_ready:
+             setup_firmware(tr)
+             loader = tr.loader_bundle
 diff --git a/system/silver_resident/Makefile b/system/silver_resident/Makefile
-index 8fa7464..df0fb66 100644
+index 4f48c42..6c50cf3 100644
 --- a/system/silver_resident/Makefile
 +++ b/system/silver_resident/Makefile
-@@ -4,8 +4,19 @@
+@@ -4,10 +4,21 @@
  # (trampolines, vtable copies, trace ring, shared app state) is part of that
  # block; the stub zeroes it before calling payload_entry.
  APP_NAME := silver_resident
@@ -510,7 +541,9 @@ index 8fa7464..df0fb66 100644
 +endif
 +EXTRA_CFLAGS += -DAAP_RELAY_DIAGNOSTIC
 +endif
- include ../../sdk/hb_app.mk
+ ifeq ($(COVERFLOW),1)
+ # Match hb_app.mk's default root even if the environment exports BUILD.
+ # Keep the opt-in image separate under an explicit command-line root too.
 diff --git a/system/silver_resident/compat_fixes.h b/system/silver_resident/compat_fixes.h
 index 9211679..3a6da14 100644
 --- a/system/silver_resident/compat_fixes.h
@@ -594,7 +627,7 @@ index da9bbc6..7b02733 100644
          if (s_unplug_pause_req) { s_unplug_pause_req = 0; mp_pause(); }
          int live = s_audio_ready && s_mb_routed && acc_is_earpods() && *(volatile uint8_t *)ACC_STATE_BYTE == 4u;
 diff --git a/system/silver_resident/silver_resident.c b/system/silver_resident/silver_resident.c
-index b08d3da..6cf4415 100644
+index 0d6060c..ea389de 100644
 --- a/system/silver_resident/silver_resident.c
 +++ b/system/silver_resident/silver_resident.c
 @@ -41,10 +41,16 @@
@@ -659,7 +692,7 @@ index b08d3da..6cf4415 100644
  
  /* The trace ring lives in our .bss and is published through the C6/98 boot
   * report for host reads. On the next boot, entry can also find
-@@ -1122,14 +1161,31 @@ static void hb_install_custom_draw(void *view)
+@@ -1406,14 +1445,31 @@ static void hb_install_custom_draw(void *view)
  #define GLVIEW_CTX_OFF      0x260u        /* the GL view's context field                */
  
  static uint32_t s_gl_frame;
@@ -690,10 +723,10 @@ index b08d3da..6cf4415 100644
 +        s_gl_ctx_logged = 1;
 +        hb_trace_log("GLCTXOK", (uint32_t)(uintptr_t)ctx, 0);
 +    }
-     /* animation heartbeat: reuse the LVGL timer (timer-message -> Inval -> the GL view's draw
-        -> here). hb_msg_hook only Invals (s_surface_frame is 0 for GL apps). */
-     if (!s_timer_started) {
-@@ -1242,6 +1298,14 @@ static void templ_hook(void *self, void *holder, int tt, int b)
+ #ifdef HB_COVERFLOW
+     MusicChild *child = hb_music_child(view);
+     if (child) {
+@@ -1611,6 +1667,14 @@ static void templ_hook(void *self, void *holder, int tt, int b)
                  ((show1_t)(A_VIEW_PARENTSHOW | 1u))(*slot, 1);
                  ((show1_t)(A_ZORDER_RAISE | 1u))((char *)*slot + VIEW_ZORDER_OFF, 1);
                  ((gfx0_t)(A_VIEW_INVAL | 1u))(*slot);
@@ -708,7 +741,7 @@ index b08d3da..6cf4415 100644
                  hb_trace_log("TMPLREU ", (uint32_t)(uintptr_t)*slot, (uint32_t)gl);
              } else if (gl) {
                  /* a real GL view filling the whole 240x432 canvas — hardware GL
-@@ -1284,8 +1348,14 @@ static void templ_hook(void *self, void *holder, int tt, int b)
+@@ -1653,8 +1717,14 @@ static void templ_hook(void *self, void *holder, int tt, int b)
  #define APP_DISK_PATH  "/Library/AllApps.pack"          /* installed app manifest on disk */
  #endif
  #define DEVCOLOR_PATH  "/Library/devcolor"      /* optional colour override index */
@@ -723,7 +756,7 @@ index b08d3da..6cf4415 100644
  static uint32_t        s_resident_version;
  static void           *s_live_pack, *s_retired_pack;
  static hb_app_files_t   s_files[HB_MAX_APPS], s_next_files[HB_MAX_APPS];
-@@ -1581,7 +1651,11 @@ static int hb_refresh_apps(int returning_home)
+@@ -1953,7 +2023,11 @@ static int hb_refresh_apps(int returning_home)
              hb_silver_icon_refresh();
              hb_silver_home_reload();
          }
@@ -736,7 +769,7 @@ index b08d3da..6cf4415 100644
      }
      const uint32_t *off = (const uint32_t *)((const uint8_t *)next + 12u);
      for (i = 0; i < (uint32_t)g_launch_count; i++) {
-@@ -1607,10 +1681,42 @@ static int hb_refresh_apps(int returning_home)
+@@ -1979,10 +2053,42 @@ static int hb_refresh_apps(int returning_home)
      hb_boot_report(BOOT_REPORT_FAILMASK_OFFSET, 0);
      hb_boot_report(BOOT_REPORT_APP_COUNT_OFFSET, (uint32_t)g_launch_count);
      hb_trace_log("APPREF  ", (uint32_t)g_launch_count, 0);
@@ -779,7 +812,7 @@ index b08d3da..6cf4415 100644
  /* Let the USB/navigation message finish, including cached-view teardown,
   * before rebuilding Home. A one-shot timer posts back to the Home controller's
   * UI message queue; no UI mutation runs on the timer/USB task. */
-@@ -1629,6 +1735,31 @@ static void hb_schedule_app_refresh(void *self)
+@@ -2001,6 +2107,31 @@ static void hb_schedule_app_refresh(void *self)
      ((timer1_t)(A_TIMER_START | 1u))(s_refresh_timer);
  }
  
@@ -811,7 +844,7 @@ index b08d3da..6cf4415 100644
  /* Cohesive Pre-Desktop Auto-Boot for iOS (/iOS/.autoboot):
   * Runs on initial boot BEFORE hb_app_register_pack() / Home desktop render so
   * RetailOS's exact device-color Apple boot logo stays frozen on screen with
-@@ -1733,6 +1864,18 @@ static int hb_home_message_hook(void *self, void *msg)
+@@ -2110,6 +2241,18 @@ static int hb_home_message_hook(void *self, void *msg)
              s_refresh_pending = 0;
              if (hb_refresh_apps(1))
                  hb_try_autolaunch(self);
@@ -830,8 +863,8 @@ index b08d3da..6cf4415 100644
          }
          return 1;
      }
-@@ -1757,6 +1900,8 @@ static int rawmsg_hook(void *self, void *msg)
-     int r = hb_silver_rawmsg(self, msg, "sbitem.hb.", ".clicked", ev, sizeof ev);
+@@ -2161,6 +2304,8 @@ static int rawmsg_hook(void *self, void *msg)
+ #endif
      if (r == HB_SILVER_RAWMSG_CLAIMED) {
          if (!hb_refresh_apps(0)) return 1;
 +        if (s_home_snapshot.active)
@@ -839,7 +872,7 @@ index b08d3da..6cf4415 100644
          /* ev = "sbitem.<sbid>.clicked"; sbid ("hb.<folder>") begins after "sbitem."
           * (7 chars) and runs to ".clicked". Match it against the registry by sbid
           * STRING (never a numeric index) — an app keeps its identity + home-screen
-@@ -1788,6 +1933,7 @@ static int action_hook(void *self, const char *name, void *msg)
+@@ -2197,6 +2342,7 @@ static int action_hook(void *self, const char *name, void *msg)
      /* Bluetooth serial link upkeep (hb_bt.h). This dispatch hook is the context n7airpods proved
       * safe for L2CAP work. Cheap when idle; opens nothing until an app asks. */
      bt_serial_poll();
@@ -847,7 +880,7 @@ index b08d3da..6cf4415 100644
  
      /* (2) Once per boot: build every forwarding trampoline (in our .bss) from
       * the verified 39A10023 stock prologue, then point the firmware entry at our
-@@ -1802,6 +1948,15 @@ static int action_hook(void *self, const char *name, void *msg)
+@@ -2211,6 +2357,15 @@ static int action_hook(void *self, const char *name, void *msg)
          hb_trace_log("DOCKFIX ", (uint32_t)dock_fix, 0);
          hb_boot_report(0x154u, (uint32_t)bt_fix);
          hb_boot_report(0x158u, (uint32_t)dock_fix);
@@ -863,7 +896,7 @@ index b08d3da..6cf4415 100644
          hb_silver_patch_function_stock(ADDR_GETRESOURCE, (void *)&getres_hook,
                                         s_getres_tramp,
                                         GETRES_STOCK, sizeof GETRES_STOCK);
-@@ -1851,6 +2006,10 @@ static int action_hook(void *self, const char *name, void *msg)
+@@ -2260,6 +2415,10 @@ static int action_hook(void *self, const char *name, void *msg)
          save_last_trace();
          int earpods_fix = hb_earpods_fix();
          hb_trace_log("EARPODS ", (uint32_t)earpods_fix, 0);
@@ -874,7 +907,7 @@ index b08d3da..6cf4415 100644
      }
  
      /* (3) Once per boot: register every app from the on-disk .app PACK. The pack
-@@ -1867,7 +2026,10 @@ static int action_hook(void *self, const char *name, void *msg)
+@@ -2276,7 +2435,10 @@ static int action_hook(void *self, const char *name, void *msg)
           * those reads share hb_fs's deliberately single-operation cache. */
          char dc[4] = {0};
          int dc_idx = -1;
@@ -886,7 +919,7 @@ index b08d3da..6cf4415 100644
              dc[0] >= '0' && dc[0] <= '9') {
              dc_idx = dc[0] - '0';
              if (dc[1] >= '0' && dc[1] <= '9')
-@@ -1897,6 +2059,7 @@ static int action_hook(void *self, const char *name, void *msg)
+@@ -2306,6 +2468,7 @@ static int action_hook(void *self, const char *name, void *msg)
               * not held), pivot straight into iOS BEFORE registering Home items so
               * RetailOS's exact device-color Apple boot logo stays untouched on screen. */
              hb_try_preboot_ios(pack, s_files, dc_idx);
@@ -894,7 +927,7 @@ index b08d3da..6cf4415 100644
              g_launch_count = hb_app_register_pack(pack,
                                  hb_os_alloc,    /* nothrow; every callee NULL-checks */
                                  (void (*)(const char *, uint32_t, uint32_t))&hb_trace_log,
-@@ -1922,6 +2085,12 @@ static int action_hook(void *self, const char *name, void *msg)
+@@ -2331,6 +2494,12 @@ static int action_hook(void *self, const char *name, void *msg)
          if (dc_idx >= 0)
              hb_trace_log("DEVCOLOR", (uint32_t)dc_idx,
                           (uint32_t)hb_devcolor_get());
@@ -907,7 +940,7 @@ index b08d3da..6cf4415 100644
          s_refreshing = 0;
          if (hb_fs_exists("/Apps/.autolaunch"))
              hb_schedule_app_refresh(self);
-@@ -2980,6 +3149,14 @@ void payload_entry(void *image_base, uint32_t image_span, uint32_t resident_vers
+@@ -3394,6 +3563,14 @@ void payload_entry(void *image_base, uint32_t image_span, uint32_t resident_vers
      s_shared.magic   = HB_SHARED_MAGIC;
      s_shared.version = HB_SHARED_VERSION;
      s_shared.trace   = hb_trace_log;
@@ -922,7 +955,7 @@ index b08d3da..6cf4415 100644
      s_shared.screenshot_mode = 1;      /* default Screenshot; the app sets mode 0/1/2 */
      s_shared.net.get   = hb_net_get;
      s_shared.net.magic = HB_NET_SLOT_MAGIC;
-@@ -2989,6 +3166,7 @@ void payload_entry(void *image_base, uint32_t image_span, uint32_t resident_vers
+@@ -3403,6 +3580,7 @@ void payload_entry(void *image_base, uint32_t image_span, uint32_t resident_vers
      s_shared.bt.get   = bt_serial_api;
      s_shared.bt.magic = HB_BT_SLOT_MAGIC;
      hb_shared = &s_shared;
@@ -930,7 +963,7 @@ index b08d3da..6cf4415 100644
  
      /* Find the previous boot's ring (DRAM survives a panic reboot) before our
       * own ring is stamped; action_hook writes the copy to disk. */
-@@ -3009,11 +3187,15 @@ void payload_entry(void *image_base, uint32_t image_span, uint32_t resident_vers
+@@ -3423,11 +3601,15 @@ void payload_entry(void *image_base, uint32_t image_span, uint32_t resident_vers
          s_prev_found = 1;
      }
      hb_trace_attach(s_trace_ring, seq + 1u);

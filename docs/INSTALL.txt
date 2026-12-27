@@ -1,22 +1,26 @@
-AirPods for iPod nano 7G (firmware 1.1.2, NanoApps da072f0 with compatibility changes)
-Experimental 1.1.3. This replaces the shared NanoApps resident. This combined
-build has been checked on a computer and still needs testing on an iPod.
-It may remove Themer, Layouts, or other resident changes.
-AirPods swipe volume sync is enabled by default and changes the nano's actual
-volume. To disable it, create Apps/Data/airpods-stock-volume-sync.off and reboot.
-The distributed app uses generic artwork, not Apple product images.
+AirPods 1.1.3 for iPod nano 7G running firmware 1.1.2 and NanoApps 31946cd
+Experimental. The combined resident still needs testing on an iPod.
 
-1. Install NanoApps first. Connect the nano in disk mode.
-2. Back up Library/resident.hbapp and any existing Apps/AirPods.nanoapp
-   to your computer. Keep these backups together.
-3. Copy AirPods.nanoapp into the iPod's existing Apps folder. Copy
-   resident.hbapp into its Library folder. Replace only those two items.
-   Do not replace the entire Apps or Library folder.
-4. Eject safely, disconnect and restart the nano to load the resident.
-   Connect your AirPods, then open AirPods.
+Choose the update that fits your resident.
 
-To roll back, restore both backups (remove AirPods.nanoapp if new),
-eject and restart. If you have a newer NanoApps build, check compatibility
-first. Installing this resident can revert features of newer builds.
+* If your resident already answers AirPods service queries, update just
+  Apps/AirPods.nanoapp. This keeps your resident and its existing features.
+* A stock NanoApps or n7airpods 0.1.2 resident lacks the query service.
+  The matching build in Optional-Resident adds it and AirPods swipe volume.
+  Replacing the resident removes other customizations. Stop if you need
+  an existing Themer, Layouts or newer NanoApps build preserved.
+
+1. Back up Apps/AirPods.nanoapp and Library/resident.hbapp to your computer.
+2. Copy only AirPods.nanoapp into the iPod's existing Apps folder.
+3. Only for an intentional replacement, copy Optional-Resident/resident.hbapp
+   to Library/resident.hbapp. Never replace the Apps or Library folders.
+4. Eject safely and disconnect. Restart after any resident change.
+   Connect your AirPods and open AirPods.
+
+Swipe sync changes the nano's actual volume. To disable it, create
+Apps/Data/airpods-stock-volume-sync.off on the iPod and reboot.
+
+To roll back, restore the files you replaced, removing AirPods.nanoapp
+if it was new. Eject and restart.
 
 https://github.com/danfragoso/n7airpods
