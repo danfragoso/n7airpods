@@ -2,7 +2,7 @@
  *
  * Three states, chosen from the shared state:
  *   - no AirPods link        -> an Apple-style empty state: "Connect Your AirPods"
- *   - link, no AAP session   -> "Connecting..." (with Try Again)
+ *   - waiting for AAP/model  -> "Connecting..." (with Try Again)
  *   - connected              -> the page: name/model/status, buds and case with batteries, NOISE CONTROL,
  *                               SETTINGS (rows a model has), ABOUT. It scrolls.
  *
@@ -53,6 +53,14 @@ static int W, H, CW;
 static const aap_ui_ops_t *s_ops;
 static const hb_aap_state_t *s_t;      /* latest state and time, for the tap handlers */
 static uint32_t s_now;
+static int s_have_last;
+
+#define MODEL_WAIT_MS 3000u
+static struct {
+    int32_t cid;
+    uint32_t opens, last_rx, first_rx_ms;
+    int received;
+} s_session;
 
 /* ------------------------------------------------------------------ builders ---- */
 static lv_obj_t *mk(lv_obj_t *p, int x, int y, int w, int h)
@@ -402,6 +410,8 @@ void aap_ui_snap_stats(uint32_t *taken, uint32_t *failed, uint32_t *last_ms, uin
 void aap_ui_build(lv_obj_t *scr, int w, int h, const aap_ui_ops_t *ops)
 {
     s_ops = ops; W = w; H = h; CW = w - 2 * M;
+    s_have_last = 0;
+    memset(&s_session, 0, sizeof s_session);
     memset(&U, 0, sizeof U);
     memset(PT, 0, sizeof PT); memset(&PM, 0, sizeof PM);
     s_snap_ok = 0; s_snap_on = 0; s_snap_dirty_ms = 0;
@@ -516,7 +526,6 @@ typedef struct {
     uint8_t art;                        /* picture set of the model, 0 = none */
 } view_t;
 static view_t s_last;
-static int s_have_last;
 
 static char *put_num(char *p, int v)
 {
@@ -528,15 +537,40 @@ static char *put_num(char *p, int v)
 }
 static void copy(char *d, unsigned n, const char *s) { unsigned i = 0; for (; s && s[i] && i + 1 < n; i++) d[i] = s[i]; d[i] = 0; }
 
+/* The resident counts packets across reconnects. A reused channel must see
+ * traffic again before its cached information can open the page. */
+static int page_ready(const hb_aap_state_t *t, const aap_model_t *model, uint32_t now)
+{
+    int32_t cid = t->cid;
+    uint32_t opens = t->opens, rx = t->rx_count;
+    if (!cid || !rx || cid != s_session.cid || opens != s_session.opens)
+        s_session.received = 0;
+    if (cid && rx && !s_session.received && rx != s_session.last_rx) {
+        s_session.received = 1;
+        s_session.first_rx_ms = now;
+    }
+    s_session.cid = cid;
+    s_session.opens = opens;
+    s_session.last_rx = rx;
+
+    /* The first packet can precede device info. Every recognized model has
+     * a BLE ID, even when matched by number or name. Keep the basic battery
+     * page available if the model stays unknown. */
+    return s_session.received && (model->ble_id || now - s_session.first_rx_ms >= MODEL_WAIT_MS);
+}
+
 static void compute(const hb_aap_state_t *t, uint32_t now, view_t *v)
 {
     memset(v, 0, sizeof *v);
     v->lv[0] = v->lv[1] = v->lv[2] = -1;
-    if (!t) { copy(v->name, sizeof v->name, "AirPods"); v->feat = AF_CASE; return; }
+    if (!t) {
+        memset(&s_session, 0, sizeof s_session);
+        copy(v->name, sizeof v->name, "AirPods"); v->feat = AF_CASE;
+        return;
+    }
 
-    int connected = t->cid && t->rx_count;
-    v->state = connected ? 2 : ((t->cid || t->link_avdtp) ? 1 : 0);
     const aap_model_t *m = aap_model_find(t->le_model, t->dev_model, t->dev_name);
+    v->state = page_ready(t, m, now) ? 2 : ((t->cid || t->link_avdtp) ? 1 : 0);
     v->feat = m->feat;
     v->art = m->art;
     copy(v->model_name, sizeof v->model_name, m->name);
