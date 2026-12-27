@@ -11,7 +11,8 @@
 - Retry Home view refreshes at most 20 times after loading a layout. Resume saves after failed recovery
   or a missing timer. Replacing an unknown resident can still remove its modifications.
 - Add a matching app/resident prebuilt ZIP and a developer source ZIP. The new resident and default-on behavior
-  have not yet been tested together on hardware. Distributed ZIPs use generic artwork.
+  have not yet been tested together on hardware. Both releases include and verify the Apple artwork.
+  Limit developer ZIPs to the tracked files in the release manifest.
 
 ## Unreleased extension work
 

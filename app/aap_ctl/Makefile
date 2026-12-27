@@ -15,3 +15,11 @@ ifeq ($(AAP_BENCH),1)
 EXTRA_CFLAGS += -DAAP_UI_BENCH
 endif
 include ../../sdk/hb_app.mk
+
+# Changing SRCS alone does not invalidate an existing link when both source
+# files are older than the ELF. Keep exactly one marker for the selected art.
+ART_STAMP := $(BUILD)/.art-$(ART_SRC)
+$(ART_STAMP): | $(BUILD)
+	@rm -f $(BUILD)/.art-aap_art.c $(BUILD)/.art-aap_art_none.c
+	@touch $@
+$(BUILD)/$(APP_NAME).reloc.elf: Makefile $(ART_STAMP)

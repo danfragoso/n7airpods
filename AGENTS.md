@@ -54,8 +54,9 @@ the app, resident bridge, composer, or installer.
 - `python3 tools/test_compose_resident_extension.py` tests offline composition
   without Unicorn.
 - `tools/run_host_tests.sh` runs host protocol and parser tests.
-- Emulator bridge tests need the pinned NanoApps checkout and Unicorn:
-  `AAP_EXTENSION_BUILD=/path/to/apps/aap_extension/build python3 -m unittest tools.test_aap_extension_emulator`.
+- For Unicorn, build a separate extension with
+  `make -C .nanoapps/apps/aap_extension BUILD=build/emulator EXTRA_CFLAGS=-fno-inline`.
+  Run `NANOAPPS=.nanoapps-compatible AAP_EXTENSION_BUILD=.nanoapps/apps/aap_extension/build/emulator python3 -m unittest discover -s tools`.
 - Cross-project Layouts/Themer emulation is run from the NanoApps checkout:
   `AAP_EXTENSION_BUILD=/path/to/aap_extension/build python3 -m unittest
   test_layouts_airpods_integration`. It verifies distinct app identities,
@@ -70,11 +71,15 @@ the app, resident bridge, composer, or installer.
 - `python3 tools/package_airpods_release.py` builds `build/packages/AirPods-G7.zip`
   and `build/packages/AirPods-G7-source.zip`.
 - `python3 tools/package_release.py` builds and verifies the 1.1.3 matching
-  app/resident ZIP and developer source ZIP with generic artwork.
+  app/resident ZIP and developer source ZIP. Both release scripts require Apple
+  product images and icon art. Keep the generic mode available for local builds.
+- The 1.1.3 ZIP keeps the resident in `Optional-Resident/`. USB app updates
+  preserve the resident. Use `--replace-resident BACKUP` only for deliberate
+  combined installs with a matching backup off the device.
 - The user ZIP contains `AirPods-G7/Apps/` and `AirPods-G7/Data/`, no resident,
   and no existing user data.
-- The source ZIP is for developers and AI tools. Exclude `.git`, `.nanoapps`,
-  backup directories, build outputs, compiler caches, and binary blobs.
+- Keep `tools/release-files.txt` in sync with tracked source files and required art.
+  Exclude local checkouts, backups, build outputs, caches and firmware.
 - Keep resident recovery explicit and checked. Do not run any replacement or
   `--restore-stock` workflow without an identified, recoverable resident and
   hardware validation.

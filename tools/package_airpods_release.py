@@ -3,6 +3,8 @@
 
 import os
 from pathlib import Path
+import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -15,17 +17,8 @@ APP_MEMBERS = {
     "AirPods.nanoapp/app.hbapp",
     "AirPods.nanoapp/icon.bin",
 }
-EXCLUDED_DIRS = {
-    ".git", ".venv", "__pycache__", "build", ".pytest_cache",
-    ".nanoapps", ".nanoapps-stock", ".nanoapps-upstream", ".nanoapps-upstream-stock",
-    ".nanoapps-compatible", ".nanoapps-compatible-stock",
-    ".nanoapps-airpods-backup",
-}
-EXCLUDED_SUFFIXES = {
-    ".a", ".dylib", ".elf", ".hbapp", ".ipsw", ".o", ".pyc", ".pyo",
-}
-EXCLUDED_FILES = {"app/aap_ctl/aap_art.c", "app/aap_ctl/icon_art.png"}
-EXCLUDED_TREES = {"docs/images", "docs/screenshots"}
+SOURCE_MANIFEST = ROOT / "tools/release-files.txt"
+ART_FILES = ("app/aap_ctl/aap_art.c", "app/aap_ctl/icon_art.png")
 
 USER_README = """AirPods for iPod nano 7th generation
 
@@ -61,14 +54,55 @@ def atomic_archive(output, write):
     return output
 
 
+def release_environment(root=ROOT):
+    for name in ART_FILES:
+        path = root / name
+        if not path.is_file() or path.resolve() != path.absolute():
+            raise ValueError(f"missing or linked release artwork: {name}")
+    return dict(os.environ, APPLE_ART="1", AAP_BENCH="0")
+
+
+def verify_artwork(executable, icon):
+    """Check the packaged bytes independently of the app build cache."""
+    from build_apps import FMT, ICON_BASE_ID, load_meta, make_png, pack_silverdb
+    from PIL import Image
+
+    art = (ROOT / ART_FILES[0]).read_text()
+    sprites = re.findall(r"static const uint8_t (\w+)_px\[\][^=]*= \{(.*?)\};", art, re.S)
+    if not sprites:
+        raise ValueError("no Apple product artwork found in aap_art.c")
+    for name, body in sprites:
+        pixels = bytes(int(v, 16) for v in re.findall(r"0x([0-9a-fA-F]{2})", body))
+        if not pixels or pixels not in executable:
+            raise ValueError(f"missing Apple product artwork in packaged executable: {name}")
+
+    with tempfile.TemporaryDirectory() as temp:
+        icons = Path(temp) / "icons"
+        icons.mkdir()
+        png = icons / f"{ICON_BASE_ID}_{FMT:04x}.png"
+        with Image.open(ROOT / ART_FILES[1]) as source:
+            make_png(None, load_meta("aap_ctl", 0)["color"], png, art=source.convert("RGBA"))
+        db = Path(temp) / "icons.bin"
+        with db.open("wb") as out:
+            pack_silverdb(out, icons)
+        data = db.read_bytes()
+        base, = struct.unpack_from("<I", data, 4)
+        offset, length = struct.unpack_from("<II", data, 32)
+        if icon != data[base + offset:base + offset + length]:
+            raise ValueError("packaged icon does not match icon_art.png")
+
+
 def build_app_archive(output):
-    subprocess.run([str(ROOT / "install-extension.sh"), "--build-only", "--no-apple-art"],
-                   cwd=ROOT, check=True)
+    subprocess.run([str(ROOT / "install-extension.sh"), "--build-only"],
+                   cwd=ROOT, check=True, env=release_environment())
     sys_path = str(NANOAPPS / "tools")
     sys.path.insert(0, sys_path)
     try:
         from package_app import package_app
         app_zip = package_app("aap_ctl")
+        with zipfile.ZipFile(app_zip) as archive:
+            verify_artwork(archive.read("AirPods.nanoapp/app.hbapp"),
+                           archive.read("AirPods.nanoapp/icon.bin"))
     finally:
         sys.path.remove(sys_path)
 
@@ -91,20 +125,21 @@ def build_app_archive(output):
 
 
 def source_files(root=ROOT):
+    """Use the same explicit manifest in a worktree and in an exported source ZIP."""
     root = Path(root)
-    for current, dirs, filenames in os.walk(root, topdown=True, followlinks=False):
-        current_path = Path(current)
-        dirs[:] = sorted(
-            name for name in dirs
-            if name not in EXCLUDED_DIRS and not (current_path / name).is_symlink()
-            and (current_path / name).relative_to(root).as_posix() not in EXCLUDED_TREES
-        )
-        for name in sorted(filenames):
-            path = current_path / name
-            if (name == ".DS_Store" or path.is_symlink() or
-                    path.suffix.lower() in EXCLUDED_SUFFIXES or
-                    path.relative_to(root).as_posix() in EXCLUDED_FILES):
-                continue
+    tracked = None
+    if (root / ".git").exists():
+        tracked = set(subprocess.check_output(
+            ["git", "ls-files", "--cached", "-z"], cwd=root,
+        ).decode().split("\0"))
+    base = root.resolve()
+    for name in SOURCE_MANIFEST.read_text().splitlines():
+        if not name or Path(name).is_absolute() or ".." in Path(name).parts:
+            raise ValueError(f"invalid release path: {name!r}")
+        if tracked is not None and name not in tracked:
+            continue
+        path = root / name
+        if path.is_file() and path.resolve() == base / name:
             yield path
 
 
@@ -115,7 +150,13 @@ def write_source_archive(output):
     def write(pending):
         with zipfile.ZipFile(pending, "w", compression=zipfile.ZIP_DEFLATED,
                              compresslevel=6) as archive:
-            for path in sorted(source_files(), key=lambda p: p.relative_to(ROOT).as_posix()):
+            paths = list(source_files())
+            missing = set(SOURCE_MANIFEST.read_text().splitlines()) - {
+                path.relative_to(ROOT).as_posix() for path in paths
+            }
+            if missing:
+                raise ValueError(f"missing, linked or untracked release files: {sorted(missing)}")
+            for path in paths:
                 relative = path.relative_to(ROOT).as_posix()
                 member = zipfile.ZipInfo(f"{archive_root}/{relative}")
                 member.compress_type = zipfile.ZIP_DEFLATED

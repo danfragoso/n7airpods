@@ -15,8 +15,8 @@ It is an app for [NanoApps](https://github.com/nfzerox/NanoApps), plus a few res
 AirPods control protocol (AAP) over the nano's own Bluetooth. Nothing runs on the AirPods and nothing is needed
 from an iPhone.
 
-> **Experimental.** The optional resident patches the nano's Bluetooth handling at run time. It has
-> been tested on one iPod nano and one pair of AirPods, and during development it crashed the nano more than once
+> **Experimental.** The optional resident patches the nano's Bluetooth handling at run time. Earlier versions
+> were tested on one nano and one pair of AirPods, and during development the nano crashed more than once
 > before the design settled. Read [Install](#install) before you start. This project is not affiliated with Apple.
 >
 > Version 1.1.3 integrates stock-path AirPods swipe volume sync, enabled by default. It changes the nano's actual
@@ -74,7 +74,7 @@ nano in its Bluetooth settings.
 ### Prebuilt package
 
 Version 1.1.3 is not published until a maintainer creates the release and uploads the verified package. Until then,
-build it locally as described below. Distributed packages use generic artwork.
+build it locally as described below. Release packages include the Apple product images and icon described in [NOTICE.md](NOTICE.md).
 The installer pins the checksum of the prepared release ZIP; a differently built release asset needs a matching
 checksum update before publication.
 
@@ -115,11 +115,12 @@ USB install backups are in `.nanoapps-compatible/build/install-backups`. Use `--
 an older checkout is pinned to another version or has conflicting source edits; the installer refuses to overwrite
 modified overlay files. See `./install.sh --help` for options.
 
-To build the matching generic-artwork prebuilt and source ZIPs locally without writing to the iPod, run
+To build the matching prebuilt and source ZIPs locally without writing to the iPod, run
 `python3 tools/package_release.py`. It creates `build/n7airpods-1.1.3-prebuilt.zip` and
 `build/packages/n7airpods-1.1.3-source.zip`, and refuses to replace existing release ZIPs. Set `NANOAPPS` to use
-another checkout. The source ZIP omits Apple product artwork and image-based screenshots; its builds use the
-generic artwork fallback.
+another checkout. Both release scripts require and verify the Apple product images and icon. The source ZIP
+includes their sources and only files named in `tools/release-files.txt`. Add new release sources to this
+manifest and to Git. For a local build with generic artwork, use `./install.sh --build-only --no-apple-art`.
 
 ### Experimental extension (offline only)
 
@@ -166,8 +167,8 @@ Unplug, and they reconnect.
 
 For debugging, the resident looks for optional marker files at the path `/Apps/Data/` on the iPod:
 `btlog.off` turns the Bluetooth flight recorder off, and `did.on` turns on a Device-ID experiment that is off by
-default. `airpods-stock-volume-sync.off` disables both stock and legacy volume sync, even with `avrcp-volume-sync.on` present. The bridge also stays inactive if the logger
-or EarPods volume hook is unavailable, the expected firmware bytes differ, or either legacy experimental AVRCP
+default. `airpods-stock-volume-sync.off` disables both stock and legacy volume sync, even with `avrcp-volume-sync.on` present.
+The bridge also stays inactive if the logger or EarPods volume hook is unavailable, the expected firmware bytes differ, or either legacy experimental AVRCP
 marker is present. Trace tags are `AVSTKINI`, `AVSTKVOL`, and `AVSTKERR`.
 
 ## Build, test, hack
@@ -176,8 +177,11 @@ marker is present. Trace tags are `AVSTKINI`, `AVSTKVOL`, and `AVSTKERR`.
 ./install.sh --build-only          # matching app + resident, checkout in .nanoapps-compatible
 ./install-extension.sh --build-only # experimental query-based app + bridge, checkout in .nanoapps
 tools/run_host_tests.sh            # AES and BLE parser unit tests, no iPod needed
-NANOAPPS=.nanoapps-compatible python3 -m unittest tools.test_stock_volume_emulator # needs Unicorn
-python3 tools/package_release.py  # generic-artwork app/resident and source ZIPs
+# For Unicorn 2.1.4, build a separate extension that retains the functions the tests call
+make -C .nanoapps/apps/aap_extension BUILD=build/emulator EXTRA_CFLAGS=-fno-inline
+NANOAPPS=.nanoapps-compatible AAP_EXTENSION_BUILD=.nanoapps/apps/aap_extension/build/emulator \
+  python3 -m unittest discover -s tools
+python3 tools/package_release.py  # app, optional resident and source ZIPs
 tools/ui_preview/                  # render the page on the desktop (see tools/README.md)
 ```
 

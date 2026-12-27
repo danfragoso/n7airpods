@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from package_airpods_release import write_source_archive
+from package_airpods_release import release_environment, write_source_archive
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "1.1.3"
@@ -21,9 +21,9 @@ def main():
     for path in (PREBUILT, SOURCE, CHECKSUM):
         if path.exists():
             raise FileExistsError(f"release artifact already exists: {path}")
-    env = os.environ.copy()
+    env = release_environment()
     env["SOURCE_DATE_EPOCH"] = RELEASE_EPOCH
-    subprocess.run([str(ROOT / "install.sh"), "--build-only", "--no-apple-art",
+    subprocess.run([str(ROOT / "install.sh"), "--build-only",
                     "--nanoapps", str(NANOAPPS)],
                    cwd=ROOT, check=True, env=env)
     subprocess.run([sys.executable, str(ROOT / "tools/prebuilt.py"), str(NANOAPPS), VERSION],

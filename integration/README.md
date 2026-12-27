@@ -56,8 +56,9 @@ The output must be a new path on a filesystem that supports hard links; an exist
 The extension installer intentionally performs no device writes. The composed image and recovery/publication path still need
 hardware tests, including Themer and Layouts install orders.
 
-For bridge and shared-prefix boundary tests, build the extension with `EXTRA_CFLAGS=-fno-inline` and run
-`AAP_EXTENSION_BUILD=/path/to/apps/aap_extension/build python3 -m unittest tools.test_aap_extension_emulator`
+For bridge and shared-prefix boundary tests, keep the emulator binary separate from release builds.
+After the normal build, run `make -C .nanoapps/apps/aap_extension BUILD=build/emulator EXTRA_CFLAGS=-fno-inline`
+and `AAP_EXTENSION_BUILD=.nanoapps/apps/aap_extension/build/emulator python3 -m unittest tools.test_aap_extension_emulator`
 from this project's root. These tests require Unicorn 2.1.4 and `arm-none-eabi-nm`.
 
 ## Compatibility boundaries
