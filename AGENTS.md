@@ -29,7 +29,8 @@ the app, resident bridge, composer, or installer.
   never replace the resident wholesale.
 - The extension's hardware publication path is disabled. The separate release
   installer can replace the resident and includes the stock-path volume fix,
-  enabled by default; this combined build is not hardware-validated. Offline
+  enabled by default. The matching 1.1.3 app and resident booted and connected
+  to AirPods on one nano after an upgrade from 0.1.2. Offline
   composition does not prove resident identity, Themer compatibility, Layouts
   coexistence, reboot safety, or recovery.
 

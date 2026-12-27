@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build the matching 1.1.3 app/resident ZIP and developer source ZIP."""
 
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -31,6 +32,8 @@ def main():
     subprocess.run([sys.executable, str(ROOT / "tools/test_prebuilt.py"), str(NANOAPPS),
                     str(PREBUILT)], cwd=ROOT, check=True, env=env)
     write_source_archive(SOURCE)
+    with CHECKSUM.open("a") as sums:
+        sums.write(f"{hashlib.sha256(SOURCE.read_bytes()).hexdigest()}  {SOURCE.name}\n")
     print(f"Prebuilt package: {PREBUILT}")
     print(f"Developer source: {SOURCE}")
 

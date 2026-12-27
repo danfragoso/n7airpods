@@ -20,8 +20,7 @@ from an iPhone.
 > before the design settled. Read [Install](#install) before you start. This project is not affiliated with Apple.
 >
 > Version 1.1.3 integrates stock-path AirPods swipe volume sync, enabled by default. It changes the nano's actual
-> volume. The earlier opt-in implementation worked on one device; this combined 1.1.3 resident and its default-on
-> behavior have not been tested on hardware. Replacing a modified resident can remove Themer, Layouts, or other
+> volume. The matching app and resident were tested on one nano. Replacing a modified resident can remove Themer, Layouts, or other
 > changes. Preserve an exact recovery backup and validate compatibility before installing.
 
 ## What it does
@@ -73,10 +72,8 @@ nano in its Bluetooth settings.
 
 ### Prebuilt package
 
-Version 1.1.3 is not published until a maintainer creates the release and uploads the verified package. Until then,
-build it locally as described below. Release packages include the Apple product images and icon described in [NOTICE.md](NOTICE.md).
-The installer pins the checksum of the prepared release ZIP; a differently built release asset needs a matching
-checksum update before publication.
+The [1.1.3 release](https://github.com/danfragoso/n7airpods/releases/tag/v1.1.3) includes the Apple product
+images and icon described in [NOTICE.md](NOTICE.md). The installer checks the prebuilt ZIP against a pinned SHA-256 digest.
 
 1. Download [n7airpods-1.1.3-prebuilt.zip](https://github.com/danfragoso/n7airpods/releases/download/v1.1.3/n7airpods-1.1.3-prebuilt.zip)
    and unzip it. No compiler, Python or `ipodhax` is needed. On macOS or Linux, running `./install.sh`
@@ -90,10 +87,10 @@ checksum update before publication.
 5. Eject safely, disconnect and restart after a resident change. Connect your AirPods and open AirPods.
 
 This package builds from NanoApps `31946cd` plus the AirPods, Layouts, and compatibility changes.
-The earlier opt-in build worked on one device; the combined default-on release was tested on a computer only.
+The matching app and resident booted and connected to AirPods on one nano after an upgrade from 0.1.2.
 Layouts/AirPods injection fixtures passed in both orders; the original closed-source Themer was not tested.
-Once published, see [SHA256SUMS](https://github.com/danfragoso/n7airpods/releases/download/v1.1.3/SHA256SUMS)
-for the archive checksum.
+See [SHA256SUMS](https://github.com/danfragoso/n7airpods/releases/download/v1.1.3/SHA256SUMS)
+for the archive checksums.
 
 ### Build and install over USB (optional, macOS or Linux)
 
@@ -157,6 +154,7 @@ Unplug, and they reconnect.
 |---|---|
 | "Connect Your AirPods" although they are connected | The page needs the normal audio link first. Check Bluetooth settings, put the AirPods in and reconnect, then tap **Try Again**. |
 | "Connecting..." does not go away | Tap **Try Again**. After three failed attempts the resident waits until the link changes or you retry. Taking the AirPods out and in again, or reconnecting, restarts it. |
+| Placeholder images and missing controls just after connecting | Give the AirPods a moment to report the model. The page updates automatically. |
 | "Resident update needed" | The resident lacks the query service. See [Install](#install) before replacing it. |
 | A switch snaps back with "Could not reach the AirPods" | The change could not be sent. Wait for the connection and try again. |
 | The switches do not reflect a change you made on your iPhone | The AirPods only announce their settings when they connect; nothing tells the nano about later changes. Reconnect to refresh. |

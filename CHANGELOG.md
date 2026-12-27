@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.1.3 - NanoApps 31946cd with compatibility changes
+## 1.1.3 - NanoApps 31946cd with compatibility changes (#7)
 
 - Add stock-path AirPods volume-swipe synchronization to the working resident, enabled by default with an opt-out.
   It does not intercept AVRCP commands or alter play/pause and skip handling.
@@ -10,9 +10,10 @@
   let the off marker override legacy sync.
 - Retry Home view refreshes at most 20 times after loading a layout. Resume saves after failed recovery
   or a missing timer. Replacing an unknown resident can still remove its modifications.
-- Add a matching app/resident prebuilt ZIP and a developer source ZIP. The new resident and default-on behavior
-  have not yet been tested together on hardware. Both releases include and verify the Apple artwork.
+- Add a matching app/resident prebuilt ZIP and a developer source ZIP. Both include verified Apple artwork.
   Limit developer ZIPs to the tracked files in the release manifest.
+- Verified an upgrade from 0.1.2 and AirPods connection on one nano. On first connection the page can briefly
+  show placeholder images until the model is identified.
 
 ## Unreleased extension work
 

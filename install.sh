@@ -11,7 +11,7 @@
 set -euo pipefail
 
 VERSION=1.1.3
-PREBUILT_SHA256=6ce59627efa3118b9ba51fc94f4b10a3af9a663397d4058944e625ffe24c96bf
+PREBUILT_SHA256=57592cdc7f8caffcac8892dd4a9bafa4eaa6653f22530816b72ba35d114b9e85
 SOURCE=0
 NANOAPPS_REPO="https://github.com/nfzerox/NanoApps.git"
 NANOAPPS_COMMIT="31946cd88c9f54d0fd9f0f5517c1e78a2f99138e"
@@ -202,7 +202,7 @@ fi
 # backup on the mounted volume, then publishes app and resident in one transaction.
 if [ -n "$BACKUP" ]; then
     confirm "This installs AirPods and replaces the resident, removing any other resident modifications.
-The combined build needs hardware validation. Keep your exact backup for rollback."
+This experimental build was tested on one nano. Keep your exact backup for rollback."
 else
     confirm "This installs only AirPods. The current resident must already provide the AirPods query service.
 To install the matching resident too, cancel and use --replace-resident /path/to/backup.hbapp."

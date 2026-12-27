@@ -10,7 +10,7 @@ the 1.1.3 installer. The stock-path volume bridge is enabled by default and can 
 The bridge consumes verified stock Bluetooth logger notifications, requires a unique AVRCP/A2DP peer with a
 matching resident-owned AAP channel, and queues volume changes to the existing EarPods task. The task checks
 ownership again before applying the volume. Disconnects and local volume changes invalidate queued events. It does not install an AVRCP receiver hook or send registration
-commands. The opt-in version worked on one device; this combined build and default-on mode need hardware tests.
+commands. The combined 1.1.3 app and resident booted and connected to AirPods on one nano.
 
 | File | Build location | Purpose |
 |---|---|---|
