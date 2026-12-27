@@ -1,8 +1,9 @@
 # How it works
 
-This document describes the experimental extension workflow. The upstream 0.1.2 workflow instead builds a
-replacement resident from `integration/upstream/` and uses a matching legacy app. It does not contain the separate
-NanoApps stock-path volume-sync fix. Neither workflow establishes compatibility with arbitrary modified residents.
+This document describes the experimental extension workflow. The 1.1.3 workflow instead builds a replacement
+resident from `integration/compatible/` and a matching query-based app. It includes the stock-path volume bridge
+and snapshot service, but the combined default-on build has not been tested on hardware. Neither workflow
+establishes compatibility with arbitrary modified residents.
 
 n7airpods builds an **app** (the page you see) and an experimental **relocatable resident bridge**. The bridge
 calls the existing resident entry and exposes a compatible legacy resident-owned AirPods state through the

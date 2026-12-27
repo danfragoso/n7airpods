@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+## 1.1.3 - NanoApps da072f0 with compatibility changes
+
+- Add stock-path AirPods volume-swipe synchronization to the working resident, enabled by default with an opt-out.
+  It does not intercept AVRCP commands or alter play/pause and skip handling.
+- Preserve the working resident's snapshot service and other compatibility changes. Replacing an unknown resident
+  can still remove its modifications.
+- Add a matching app/resident prebuilt ZIP and a developer source ZIP. The new resident and default-on behavior
+  have not yet been tested together on hardware. Distributed ZIPs use generic artwork.
+
+## Unreleased extension work
 
 - Build an experimental relocatable bridge that preserves the existing resident entry and trace callback.
   It exposes either of two compatible legacy AirPods state layouts through a versioned query and does not

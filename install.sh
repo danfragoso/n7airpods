@@ -9,14 +9,14 @@
 # -h, --help                   show this help
 set -euo pipefail
 
-VERSION=0.1.2
-PREBUILT_SHA256=c890d488be067134b4fc2e84650c4b0505e2a37781d1be088dfbb7c6685bce6e
+VERSION=1.1.3
+PREBUILT_SHA256=7e0097f93053f5c2aff9e36880c69167977a4c7911b0df7b06ab756d75ab55b6
 SOURCE=0
 NANOAPPS_REPO="https://github.com/nfzerox/NanoApps.git"
-NANOAPPS_COMMIT="31946cd88c9f54d0fd9f0f5517c1e78a2f99138e"    # NanoApps release build
+NANOAPPS_COMMIT="da072f0159c5c1af324c8a679cc618624fa9007a"
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-WORK="$HERE/.nanoapps-upstream"
+WORK="$HERE/.nanoapps-compatible"
 BUILD_ONLY=0
 ASSUME_YES=0
 RESTORE=0
@@ -41,7 +41,13 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+if [ ! -f "$HERE/app/aap_ctl/aap_art.c" ]; then
+    export APPLE_ART=0
+    note "Apple artwork is absent; using generic artwork."
+fi
+
 if [ "$SOURCE$BUILD_ONLY$RESTORE" = 000 ]; then
+    [ -n "$PREBUILT_SHA256" ] || die "No verified 1.1.3 release ZIP is published; use --build-only."
     need curl
     need unzip
     name="n7airpods-$VERSION-prebuilt.zip"
@@ -66,6 +72,9 @@ fi
 need git
 need python3
 need make
+need cmp
+need find
+need tar
 
 case "$(uname -s)" in
     Darwin|Linux) ;;
@@ -88,26 +97,38 @@ checkout() {   # checkout DIR
     fi
 }
 
-upstream_sources="$HERE/integration/upstream"
-patch_file="$upstream_sources/nanoapps-aap.patch"
+compatible_sources="$HERE/integration/compatible"
+patch_file="$compatible_sources/nanoapps.patch"
 
 patched() { git -C "$1" apply --reverse --check "$patch_file" >/dev/null 2>&1; }
 
+check_overlay() {
+    local source="$1" target="$2" file relative
+    while IFS= read -r file; do
+        relative="${file#"$source"/}"
+        if [ -L "$target/$relative" ] ||
+           { [ -e "$target/$relative" ] && ! cmp -s "$file" "$target/$relative"; }; then
+            die "refusing to overwrite modified source: $target/$relative
+       Use a clean checkout: --nanoapps <new directory>"
+        fi
+    done < <(find "$source" -type f ! -path "$source/build/*" -print)
+}
+
 overlay() {    # overlay DIR: patch + new files + the app
     local dir="$1"
+    check_overlay "$compatible_sources/sdk" "$dir/sdk"
+    check_overlay "$compatible_sources/system" "$dir/system"
+    check_overlay "$HERE/app/aap_ctl" "$dir/apps/aap_ctl"
     if patched "$dir"; then
         note "NanoApps patch already applied"
     elif git -C "$dir" apply --check "$patch_file" 2>/dev/null; then
         git -C "$dir" apply "$patch_file"
-        note "applied integration/upstream/nanoapps-aap.patch"
+        note "applied integration/compatible/nanoapps.patch"
     else
-        die "integration/upstream/nanoapps-aap.patch does not apply to $dir.
+        die "integration/compatible/nanoapps.patch does not apply to $dir.
        No files were reset. Use a clean checkout: --nanoapps <new directory>"
     fi
-    for f in aap_le.c aap_transport.c aes128.c aes128.h btlog.c did_spoof.c; do
-        cp "$upstream_sources/$f" "$dir/system/silver_resident/$f"
-    done
-    cp "$upstream_sources/hb_aap_shared.h" "$dir/sdk/hb_aap_shared.h"
+    (cd "$compatible_sources" && tar cf - sdk system) | (cd "$dir" && tar xf -)
     note "copied the resident modules"
     mkdir -p "$dir/apps/aap_ctl"
     if command -v rsync >/dev/null 2>&1; then
@@ -115,7 +136,6 @@ overlay() {    # overlay DIR: patch + new files + the app
     else
         (cd "$HERE/app/aap_ctl" && tar cf - .) | (cd "$dir/apps/aap_ctl" && tar xf -)
     fi
-    cp "$upstream_sources/aap_ctl.c" "$dir/apps/aap_ctl/aap_ctl.c"
     if [ "${APPLE_ART:-1}" = 0 ]; then rm -f "$dir/apps/aap_ctl/icon_art.png"; note "left out Apple's artwork (--no-apple-art)"; fi
     note "copied the app (apps/aap_ctl)"
 }
@@ -169,9 +189,9 @@ fi
 (cd "$WORK" && python3 tools/build_apps.py --help >/dev/null) ||
     die "Cannot load the NanoApps packager. Run ./install.sh for the prebuilt files."
 # --- install ----------------------------------------------------------------------------------------------
-confirm "This writes to the connected iPod nano 7G: it replaces NanoApps' resident with the patched one,
-installs the AirPods app, and restarts the iPod (twice). NanoApps keeps a backup of what it replaces in
-$WORK/build/install-backups. Keep the iPod connected until both steps are done."
+confirm "This replaces the connected iPod's resident and may remove existing modifications.
+The combined build has not been tested on hardware. Back up the exact resident and apps first.
+It installs the AirPods app and restarts the iPod. Keep it connected until both steps are done."
 
 say "Installing the patched resident (the iPod restarts)"
 (cd "$WORK" && ./start install --resident-only)

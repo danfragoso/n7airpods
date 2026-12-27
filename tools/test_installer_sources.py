@@ -6,10 +6,10 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PIN = "31946cd88c9f54d0fd9f0f5517c1e78a2f99138e"
+PIN = "da072f0159c5c1af324c8a679cc618624fa9007a"
 
 
-class UpstreamInstallerTests(unittest.TestCase):
+class CompatibleInstallerTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -54,19 +54,21 @@ printf app > apps/aap_ctl/build/aap_ctl.hbapp
             text=True, capture_output=True, env=self.env,
         )
 
-    def test_build_uses_matching_upstream_sources(self):
+    def test_build_uses_matching_compatible_sources(self):
         result = self.run_installer()
         self.assertEqual(result.returncode, 0, result.stderr)
-        for name in ("aap_transport.c", "aap_le.c", "btlog.c", "did_spoof.c"):
+        for name in ("aap_transport.c", "aap_le.c", "btlog.c", "did_spoof.c",
+                     "airpods_volume_sync.c", "stock_volume_event.h",
+                     "home_snapshot_impl.c"):
             self.assertEqual(
                 (self.checkout / "system" / "silver_resident" / name).read_bytes(),
-                (ROOT / "integration" / "upstream" / name).read_bytes(),
+                (ROOT / "integration" / "compatible" / "system" / "silver_resident" / name).read_bytes(),
             )
         self.assertEqual(
             (self.checkout / "apps" / "aap_ctl" / "aap_ctl.c").read_bytes(),
-            (ROOT / "integration" / "upstream" / "aap_ctl.c").read_bytes(),
+            (ROOT / "app" / "aap_ctl" / "aap_ctl.c").read_bytes(),
         )
-        self.assertIn("integration/upstream/nanoapps-aap.patch",
+        self.assertIn("integration/compatible/nanoapps.patch",
                       Path(self.env["GIT_CALLS"]).read_text())
 
     def test_conflicting_patch_does_not_reset_checkout(self):
@@ -76,6 +78,15 @@ printf app > apps/aap_ctl/build/aap_ctl.hbapp
         self.assertIn("No files were reset", result.stderr)
         self.assertNotIn("checkout", Path(self.env["GIT_CALLS"]).read_text())
         self.assertFalse((self.checkout / "apps" / "aap_ctl").exists())
+
+    def test_existing_modified_source_is_not_overwritten(self):
+        source = self.checkout / "system" / "silver_resident" / "btlog.c"
+        source.write_text("local changes")
+        result = self.run_installer()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("refusing to overwrite modified source", result.stderr)
+        self.assertEqual(source.read_text(), "local changes")
+        self.assertNotIn("apply", Path(self.env["GIT_CALLS"]).read_text())
 
 
 if __name__ == "__main__":

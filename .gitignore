@@ -3,6 +3,8 @@
 .nanoapps-stock/
 .nanoapps-upstream/
 .nanoapps-upstream-stock/
+.nanoapps-compatible/
+.nanoapps-compatible-stock/
 build/
 tooling/
 .DS_Store

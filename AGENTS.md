@@ -27,17 +27,19 @@ the app, resident bridge, composer, or installer.
   preserve existing Home, shared-state, service, and resident entry behavior.
   Independent injection chains must share resident identity and hook checks,
   never replace the resident wholesale.
-- The extension's hardware publication path is disabled. Upstream's separate
-  installer can replace the resident and does not contain the stock-path
-  volume fix. Offline composition does not prove resident identity, Themer
-  compatibility, Layouts coexistence, reboot safety, or recovery.
+- The extension's hardware publication path is disabled. The separate release
+  installer can replace the resident and includes the stock-path volume fix,
+  enabled by default; this combined build is not hardware-validated. Offline
+  composition does not prove resident identity, Themer compatibility, Layouts
+  coexistence, reboot safety, or recovery.
 
 ## Persistent data and markers
 
 - The app's primary state is resident-owned AAP transport state, not a private
   app directory.
 - Optional resident markers are `/Apps/Data/btlog.off` and
-  `/Apps/Data/did.on`. Neither marker belongs in a release ZIP by default.
+  `/Apps/Data/did.on`; `/Apps/Data/airpods-stock-volume-sync.off` disables
+  volume sync. No marker belongs in a release ZIP by default.
 - Preserve existing app folders and `/Data`; the user package contains only app
   files and an empty Data directory.
 
@@ -45,8 +47,10 @@ the app, resident bridge, composer, or installer.
 
 - `./install-extension.sh --build-only` overlays and builds app plus resident extension
   in `.nanoapps`; it makes no iPod writes.
-- `./install.sh --build-only` builds upstream's matching app and replacement
-  resident in `.nanoapps-upstream`; other installer modes can write to a device.
+- `./install.sh --build-only` builds the matching app and replacement
+  resident in `.nanoapps-compatible`; other installer modes can write to a device.
+- `NANOAPPS=.nanoapps-compatible python3 -m unittest tools.test_stock_volume_emulator`
+  tests the integrated stock-path bridge with Unicorn.
 - `python3 tools/test_compose_resident_extension.py` tests offline composition
   without Unicorn.
 - `tools/run_host_tests.sh` runs host protocol and parser tests.
@@ -65,6 +69,8 @@ the app, resident bridge, composer, or installer.
 
 - `python3 tools/package_airpods_release.py` builds `build/packages/AirPods-G7.zip`
   and `build/packages/AirPods-G7-source.zip`.
+- `python3 tools/package_release.py` builds and verifies the 1.1.3 matching
+  app/resident ZIP and developer source ZIP with generic artwork.
 - The user ZIP contains `AirPods-G7/Apps/` and `AirPods-G7/Data/`, no resident,
   and no existing user data.
 - The source ZIP is for developers and AI tools. Exclude `.git`, `.nanoapps`,

@@ -47,6 +47,11 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+if [ ! -f "$HERE/app/aap_ctl/aap_art.c" ]; then
+    export APPLE_ART=0
+    note "Apple artwork is absent; using generic artwork."
+fi
+
 if [ -n "$COMPOSE_BASE" ] && [ -z "$COMPOSE_OUTPUT" ]; then
     die "--compose-resident requires --composition-output"
 fi

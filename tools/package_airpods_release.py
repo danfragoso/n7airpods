@@ -18,11 +18,14 @@ APP_MEMBERS = {
 EXCLUDED_DIRS = {
     ".git", ".venv", "__pycache__", "build", ".pytest_cache",
     ".nanoapps", ".nanoapps-stock", ".nanoapps-upstream", ".nanoapps-upstream-stock",
+    ".nanoapps-compatible", ".nanoapps-compatible-stock",
     ".nanoapps-airpods-backup",
 }
 EXCLUDED_SUFFIXES = {
     ".a", ".dylib", ".elf", ".hbapp", ".ipsw", ".o", ".pyc", ".pyo",
 }
+EXCLUDED_FILES = {"app/aap_ctl/aap_art.c", "app/aap_ctl/icon_art.png"}
+EXCLUDED_TREES = {"docs/images", "docs/screenshots"}
 
 USER_README = """AirPods for iPod nano 7th generation
 
@@ -59,7 +62,8 @@ def atomic_archive(output, write):
 
 
 def build_app_archive(output):
-    subprocess.run([str(ROOT / "install-extension.sh"), "--build-only"], cwd=ROOT, check=True)
+    subprocess.run([str(ROOT / "install-extension.sh"), "--build-only", "--no-apple-art"],
+                   cwd=ROOT, check=True)
     sys_path = str(NANOAPPS / "tools")
     sys.path.insert(0, sys_path)
     try:
@@ -93,11 +97,13 @@ def source_files(root=ROOT):
         dirs[:] = sorted(
             name for name in dirs
             if name not in EXCLUDED_DIRS and not (current_path / name).is_symlink()
+            and (current_path / name).relative_to(root).as_posix() not in EXCLUDED_TREES
         )
         for name in sorted(filenames):
             path = current_path / name
             if (name == ".DS_Store" or path.is_symlink() or
-                    path.suffix.lower() in EXCLUDED_SUFFIXES):
+                    path.suffix.lower() in EXCLUDED_SUFFIXES or
+                    path.relative_to(root).as_posix() in EXCLUDED_FILES):
                 continue
             yield path
 
