@@ -19,7 +19,8 @@ from an iPhone.
 > were tested on one nano and one pair of AirPods, and during development the nano crashed more than once
 > before the design settled. Read [Install](#install) before you start. This project is not affiliated with Apple.
 >
-> Version 1.1.4 integrates stock-path AirPods swipe volume sync, enabled by default. It changes the nano's actual
+> n7airpods 1.1.4 is built on NanoApps `31946cd`, which is newer than NanoApps 1.1.5; the two projects number their
+> versions separately. It integrates stock-path AirPods swipe volume sync, enabled by default. It changes the nano's actual
 > volume. The matching app and resident were tested on one nano. Replacing a modified resident can remove Themer, Layouts, or other
 > changes. Preserve an exact recovery backup and validate compatibility before installing.
 

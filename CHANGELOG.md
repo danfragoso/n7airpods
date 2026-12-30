@@ -1,6 +1,9 @@
 # Changelog
 
-## 1.1.4 - Handoff, ear detection and room for big apps
+## 1.1.4 - NanoApps 31946cd: handoff, ear detection and room for big apps
+
+This is the n7airpods version, not the NanoApps one. NanoApps `31946cd` (2026-12-23) is newer than NanoApps 1.1.5.
+
 
 - Add experimental, opt-in nano-to-AirPods volume sync, enabled by `/Apps/Data/airpods-volume-outbound.on`.
   See [the notes and known risk](integration/README.md#volume-sync).
