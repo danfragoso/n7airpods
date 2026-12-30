@@ -22,6 +22,10 @@ the app, resident bridge, composer, or installer.
   exactly one compatible shared block, refuses unknown layouts and existing
   services, wraps `hb_shared.trace` with compare-and-swap, and forwards
   ordinary trace events.
+- The app installs its own resident support: `app/aap_ctl/aap_install.c` appends the add-on in
+  `integration/compatible/system/airpods_extension/` to the installed resident. Keep the record in
+  `airpods_extension.h` stable and raise `AIRPODS_EXT_VERSION` with every change to the add-on or the modules it shares
+  with the integrated resident. It must contain no code that matches Themer's registration-call pattern.
 - The bridge does not start a second transport or patch Bluetooth instructions.
 - Themer's source is at github.com/ZanuZoss/Themer; its V10 patcher appends to the
   resident and redirects the unique app-registration call, so keep that call
@@ -60,6 +64,8 @@ the app, resident bridge, composer, or installer.
 - `NANOAPPS=.nanoapps-compatible python3 -m unittest tools.test_auto_emulator` tests ear detection, reconnecting and
   the volume limit.
 - `NANOAPPS=.nanoapps-compatible python3 -m unittest tools.test_app_loading_emulator` tests making room for big apps.
+- `NANOAPPS=.nanoapps-compatible python3 tools/test_aap_install.py` tests the app's resident installer, and
+  `tools/test_addon_emulator.py` boots its result in Unicorn. `RESIDENT_SAMPLES` and `THEMER_PATCHER` add real files.
 - `python3 tools/test_compose_resident_extension.py` tests offline composition
   without Unicorn.
 - `tools/run_host_tests.sh` runs host protocol and parser tests.
@@ -79,11 +85,10 @@ the app, resident bridge, composer, or installer.
 
 - `python3 tools/package_airpods_release.py` builds `build/packages/AirPods-G7.zip`
   and `build/packages/AirPods-G7-source.zip`.
-- `python3 tools/package_release.py` builds and verifies the 1.1.4 matching
-  app/resident ZIP and developer source ZIP. Both release scripts require Apple
+- `python3 tools/package_release.py` builds and verifies the 1.1.4 app ZIP
+  and developer source ZIP. Both release scripts require Apple
   product images and icon art. Keep the generic mode available for local builds.
-- The 1.1.4 ZIP keeps the resident in `Optional-Resident/`. USB app updates
-  preserve the resident. Use `--replace-resident BACKUP` only for deliberate
+- The 1.1.4 ZIP has only `Apps/AirPods.nanoapp` and the read-me; the app adds its resident support itself. Use `--replace-resident BACKUP` only for deliberate
   combined installs with a matching backup off the device.
 - The user ZIP contains `AirPods-G7/Apps/` and `AirPods-G7/Data/`, no resident,
   and no existing user data.

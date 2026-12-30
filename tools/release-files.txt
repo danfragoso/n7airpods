@@ -10,12 +10,15 @@ app/aap_ctl/aap_art.c
 app/aap_ctl/aap_art.h
 app/aap_ctl/aap_art_none.c
 app/aap_ctl/aap_ctl.c
+app/aap_ctl/aap_extension_blob.c
 app/aap_ctl/aap_font.h
 app/aap_ctl/aap_font_14.c
 app/aap_ctl/aap_font_16.c
 app/aap_ctl/aap_font_20.c
 app/aap_ctl/aap_icons.c
 app/aap_ctl/aap_icons.h
+app/aap_ctl/aap_install.c
+app/aap_ctl/aap_install.h
 app/aap_ctl/aap_lv_conf.h
 app/aap_ctl/aap_models.c
 app/aap_ctl/aap_models.h
@@ -58,6 +61,9 @@ integration/compatible/sdk/hb_home_snapshot.c
 integration/compatible/sdk/hb_home_snapshot.h
 integration/compatible/sdk/hb_wallpaper.c
 integration/compatible/sdk/hb_wallpaper.h
+integration/compatible/system/airpods_extension/Makefile
+integration/compatible/system/airpods_extension/airpods_extension.c
+integration/compatible/system/airpods_extension/airpods_extension.h
 integration/compatible/system/silver_resident/aap_auto.h
 integration/compatible/system/silver_resident/aap_handoff.h
 integration/compatible/system/silver_resident/aap_le.c
@@ -127,6 +133,7 @@ research/tools/survey.sh
 tools/README.md
 tools/btlog.py
 tools/compose_resident_extension.py
+tools/fixtures/plain_resident.c
 tools/fixtures/real_adverts.inc
 tools/host_shim/hb_sdk.h
 tools/host_shim/test_enc.c
@@ -142,10 +149,12 @@ tools/run_host_tests.sh
 tools/test_aap_extension_emulator.py
 tools/test_aap_auto.c
 tools/test_aap_handoff.c
+tools/test_aap_install.py
 tools/test_aap_le.c
 tools/test_aap_present.c
 tools/test_aap_resident.c
 tools/test_aes128.c
+tools/test_addon_emulator.py
 tools/test_app_memory.py
 tools/test_app_loading_emulator.py
 tools/test_auto_emulator.py

@@ -5,6 +5,9 @@
 This is the n7airpods version, not the NanoApps one. NanoApps `31946cd` (2026-12-23) is newer than NanoApps 1.1.5.
 
 
+- Install by copying the app alone. It adds AirPods support to the installed NanoApps resident with one tap and keeps what
+  Themer, Layouts and other apps added. It also upgrades the 0.1.2 and 1.1.3 residents. The release ZIP no longer
+  contains a resident. See [the notes](integration/README.md#the-add-on).
 - Add experimental, opt-in nano-to-AirPods volume sync, enabled by `/Apps/Data/airpods-volume-outbound.on`.
   See [the notes and known risk](integration/README.md#volume-sync).
 - Add experimental, opt-in handoff between the nano and other devices sharing the AirPods, enabled by

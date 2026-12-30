@@ -161,6 +161,12 @@ static void aap_diag_packet(const uint8_t *p, unsigned len)
 #define RC_SKIP_SETTLING      (-103)
 #define SETTLE_TICKS          1u
 
+#ifdef AAP_EXTENSION
+/* As an add-on (system/airpods_extension) the state is handed out by its service query: the shared block belongs to
+ * the resident and may end before these fields. */
+hb_aap_state_t *hb_aap_shared_state(void) { return &s_aap; }
+static void publish(void) { s_ready_published = 1; }
+#else
 static void publish(void)
 {
     if (!hb_shared) return;
@@ -169,6 +175,7 @@ static void publish(void)
     hb_shared->aap_magic = HB_AAP_SHARED_MAGIC;
     s_ready_published = 1;
 }
+#endif
 
 int hb_aap_poll(void);     /* forward decl for the trampoline below */
 

@@ -624,7 +624,11 @@ int btlog_install(void)
     int stale = (cur & 1u) && cur >= BTL_HEAP_LO && cur < BTL_HEAP_HI;
     if (cur != BTL_SLOT_STOCK && !stale) return 2;
 
+#ifdef AAP_EXTENSION
+    uint32_t bytes = 32u * 1024u;       /* leave memory for other apps */
+#else
     uint32_t bytes = 128u * 1024u;
+#endif
     uint8_t *raw = (uint8_t *)hb_os_alloc(bytes + 32u);
     if (!raw) { bytes = 32u * 1024u; raw = (uint8_t *)hb_os_alloc(bytes + 32u); }
     if (!raw) return 3;

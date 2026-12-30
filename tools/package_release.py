@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the matching 1.1.4 app/resident ZIP and developer source ZIP."""
+"""Build the 1.1.4 app ZIP and developer source ZIP."""
 
 import hashlib
 import os

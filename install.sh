@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ./install.sh                 download, verify and unpack the prebuilt files for manual copying
-# ./install.sh --from-source   update just the app over USB (needs an AAP query service)
-# --replace-resident BACKUP    install matching resident too, given an exact local backup
+# ./install.sh --from-source   install just the app over USB; it adds its own AirPods support to the resident
+# --replace-resident BACKUP    replace the resident with one that has AirPods built in, given an exact local backup
 # ./install.sh --build-only    build locally without writing to the iPod
 # ./install.sh --restore-stock reinstall the unpatched NanoApps resident
 # --nanoapps DIR               choose a source checkout (implies --from-source)
@@ -168,7 +168,7 @@ if [ "$RESTORE" = 1 ]; then
     checkout "$STOCK"
     patched "$STOCK" && die "$STOCK has the AirPods patch applied; use a clean directory"
     confirm "This replaces the resident on the connected iPod nano with NanoApps' own, and restarts the iPod.
-The AirPods app will then show 'Resident update needed' until you install it again; delete
+The AirPods app will then offer to set itself up again; delete
 Apps/AirPods.nanoapp from the iPod's disk to remove it."
     say "Installing the stock resident"
     (cd "$STOCK" && ./start install --resident-only)
@@ -206,10 +206,10 @@ if [ -n "$BACKUP" ]; then
 any other resident modifications are removed.
 This experimental build was tested on one nano. Keep your exact backup for rollback."
 else
-    confirm "This installs only AirPods. The current resident must already provide the AirPods query service.
-To install the matching resident too, cancel and use --replace-resident /path/to/backup.hbapp."
+    confirm "This installs only the AirPods app. Open it on the iPod and tap Set Up; it adds AirPods support to the
+resident you have and keeps Themer, Layouts and other additions."
 fi
 
 (cd "$WORK" && N7AIRPODS_BACKUP="$BACKUP" ./start install aap_ctl)
 say "Done."
-note "On the iPod: pair your AirPods in Settings if you have not, connect them, then open the AirPods app."
+note "On the iPod: pair your AirPods in Settings if you have not, connect them, then open the AirPods app. If it asks, tap Set Up and restart."

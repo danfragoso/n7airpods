@@ -15,14 +15,14 @@ It is an app for [NanoApps](https://github.com/nfzerox/NanoApps), plus a few res
 AirPods control protocol (AAP) over the nano's own Bluetooth. Nothing runs on the AirPods and nothing is needed
 from an iPhone.
 
-> **Experimental.** The optional resident patches the nano's Bluetooth handling at run time. Earlier versions
+> **Experimental.** The app adds support to NanoApps that patches the nano's Bluetooth handling at run time. Earlier versions
 > were tested on one nano and one pair of AirPods, and during development the nano crashed more than once
 > before the design settled. Read [Install](#install) before you start. This project is not affiliated with Apple.
 >
 > n7airpods 1.1.4 is built on NanoApps `31946cd`, which is newer than NanoApps 1.1.5; the two projects number their
 > versions separately. It integrates stock-path AirPods swipe volume sync, enabled by default. It changes the nano's actual
-> volume. The matching app and resident were tested on one nano. Replacing a modified resident can remove Themer, Layouts, or other
-> changes. Preserve an exact recovery backup and validate compatibility before installing.
+> volume. The AirPods features were tested on one nano. The app's own setup, which keeps Themer, Layouts and other
+> additions, has so far only been tested on a computer. Keep a copy of `Library/resident.hbapp`.
 
 ## What it does
 
@@ -80,8 +80,22 @@ nano in its Bluetooth settings.
 
 ### Prebuilt package
 
-Version 1.1.4 has no prebuilt package yet, so its `./install.sh` needs `--build-only` or `--from-source`.
-The steps below install the previous version.
+Version 1.1.4 is a preview: [prebuilt/n7airpods-1.1.4-prebuilt.zip](prebuilt/n7airpods-1.1.4-prebuilt.zip)
+([SHA-256](prebuilt/SHA256SUMS)). It holds just the app. It is not a published release yet, so `./install.sh` for this
+version needs `--build-only` or `--from-source`.
+
+1. Back up `Library/resident.hbapp` to your computer and unzip the package.
+1. Copy `AirPods.nanoapp` into the iPod's **Apps** folder, without replacing the whole folder. Eject.
+2. Open **AirPods** on the iPod and tap **Set Up**.
+3. Restart: hold Sleep/Wake and Home until the Apple logo appears.
+
+Setup adds AirPods support to the NanoApps resident you have. What Themer, Layouts and other apps added stays, in either
+order of installation; it also upgrades the residents of releases 0.1.2 and 1.1.3. The previous file is kept as
+`Library/resident.hbapp.airpods.bak`. Do not turn the iPod off during those few seconds: a half-written resident means
+reinstalling NanoApps from a computer. After NanoApps is reinstalled or updated, tap **Set Up** again.
+See [how it works](integration/README.md#the-add-on).
+
+#### Previous version
 
 The [1.1.3 release](https://github.com/danfragoso/n7airpods/releases/tag/v1.1.3) includes the Apple product
 images and icon described in [NOTICE.md](NOTICE.md). The installer checks the prebuilt ZIP against a pinned SHA-256 digest.
@@ -108,7 +122,7 @@ for the archive checksums.
 git clone https://github.com/danfragoso/n7airpods.git
 cd n7airpods
 ./install.sh --build-only     # optional, writes nothing to the iPod
-./install.sh --from-source    # USB app update for a resident with the query service
+./install.sh --from-source    # the app over USB; then tap Set Up on the iPod
 # To explicitly replace the resident too, provide an exact backup stored off the iPod
 ./install.sh --replace-resident /path/to/saved/resident.hbapp
 ```
@@ -139,12 +153,12 @@ does not install the volume fix or start a transport. Device publication, Themer
 orders have not been validated. See [integration/README.md](integration/README.md).
 
 `python3 tools/package_airpods_release.py` builds an app-only ZIP and a source ZIP for this extension workflow,
-not the 1.1.4 replacement resident. The app-only ZIP cannot add AirPods support to an unknown resident.
+without the 1.1.4 add-on. That app-only ZIP cannot add AirPods support to a resident.
 
 ### Updating and removing
 
-- To update, follow the prebuilt instructions and keep the resident if it provides the service.
-- To roll back, restore both backups, removing `Apps/AirPods.nanoapp` if it was new. Eject and restart.
+- To update, copy the new app over the old one and open it. It offers to update its add-on if that changed.
+- To remove it, delete `Apps/AirPods.nanoapp` and reinstall NanoApps, or restore your backup of the resident.
 - To rebuild and restore the stock resident, run `./install.sh --restore-stock`.
 
 ## Using it
@@ -166,7 +180,9 @@ Unplug, and they reconnect.
 | "Connect Your AirPods" although they are connected | The page needs the normal audio link first. Check Bluetooth settings, put the AirPods in and reconnect, then tap **Try Again**. |
 | "Connecting..." does not go away | Tap **Try Again**. After three failed attempts the resident waits until the link changes or you retry. Taking the AirPods out and in again, or reconnecting, restarts it. |
 | Placeholder images and missing controls just after connecting | Give the AirPods a moment to report the model. The page updates automatically. |
-| "Resident update needed" | The resident lacks the query service. See [Install](#install) before replacing it. |
+| "Set Up AirPods" | Tap **Set Up**, then restart. It appears again after NanoApps is reinstalled or updated. |
+| "Restart Your iPod" after you did restart | This NanoApps version is not supported yet. AirPods support stays inactive and everything else keeps working. |
+| "Reinstall NanoApps" | The app does not recognise the resident, or it contains an AirPods version it cannot replace. Nothing was changed. |
 | A switch snaps back with "Could not reach the AirPods" | The change could not be sent. Wait for the connection and try again. |
 | The switches do not reflect a change you made on your iPhone | The AirPods only announce their settings when they connect; nothing tells the nano about later changes. Reconnect to refresh. |
 | Case battery is dimmed or shows "-" | The case only advertises while its lid is open or it is charging; the page keeps the last level it saw. |
@@ -193,7 +209,7 @@ tools/run_host_tests.sh            # AES and BLE parser unit tests, no iPod need
 make -C .nanoapps/apps/aap_extension BUILD=build/emulator EXTRA_CFLAGS=-fno-inline
 NANOAPPS=.nanoapps-compatible AAP_EXTENSION_BUILD=.nanoapps/apps/aap_extension/build/emulator \
   python3 -m unittest discover -s tools
-python3 tools/package_release.py  # app, optional resident and source ZIPs
+python3 tools/package_release.py  # app and source ZIPs
 tools/ui_preview/                  # render the page on the desktop (see tools/README.md)
 ```
 

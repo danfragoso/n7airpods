@@ -11,15 +11,21 @@
 
 #include "lvgl/lvgl.h"
 #include "hb_aap_shared.h"
+#include "aap_install.h"
 
 typedef struct {
     void (*set_mode)(int mode);            /* 1 off, 2 noise cancellation, 3 transparency, 4 adaptive */
     void (*set_ctl)(int id, int value);    /* control id, 1 = on / 2 = off                              */
     void (*connect)(void);                 /* "Try Again" / "Connect": bring the AirPods back            */
     void (*set_prefs)(unsigned prefs);     /* PREF_* bits: the settings that live in this iPod           */
+    void (*setup)(int accept);             /* the setup page: 1 = its button, 0 = "Not Now"              */
 } aap_ui_ops_t;
 
 void aap_ui_build(lv_obj_t *scr, int w, int h, const aap_ui_ops_t *ops);
+
+/* Shows the setup page for this status in place of the AirPods page; AAP_INST_NONE goes back. `optional` offers
+ * "Not Now" (the add-on already running still works). */
+void aap_ui_set_setup(aap_install_t status, int optional);
 
 /* Refresh from the current state. Cheap: only changed values touch LVGL. `now_ms` is the uptime. */
 void aap_ui_update(const hb_aap_state_t *t, uint32_t now_ms);

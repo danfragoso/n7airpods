@@ -1,6 +1,6 @@
 /* Headless render of the AirPods page (app/aap_ctl/aap_ui.c) on the desktop, for design review.
  *   preview <out.ppm> <scenario> <height> [scroll_y]
- * Scenarios are mock hb_aap_state_t values; the page code is exactly what runs on the nano. */
+ * Scenarios are mock hb_aap_state_t values (20 + n: the setup page for aap_install_t n); the page code is exactly what runs on the nano. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -154,6 +154,7 @@ int main(int argc, char **argv)
     scenario(sc);
     static const aap_ui_ops_t ops = { 0 };
     aap_ui_build(lv_screen_active(), g_w, g_h, &ops);
+    if (sc >= 20) aap_ui_set_setup((aap_install_t)(sc - 20), sc - 20 == AAP_INST_UPDATE);   /* the setup page */
     if (sc == 7) aap_ui_preview_notice(host_ms() + 3000);
     aap_ui_update(&st, host_ms());
 #ifdef AAP_UI_BENCH

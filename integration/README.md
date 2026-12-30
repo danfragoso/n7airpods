@@ -7,6 +7,36 @@ snapshot services against NanoApps `31946cd`. The archived `upstream/` sources a
 the 1.1.4 installer. The stock-path volume bridge is enabled by default and can be disabled with
 `/Apps/Data/airpods-stock-volume-sync.off`.
 
+## The add-on
+
+The app carries its resident code as an add-on and installs it itself, so users copy one folder. The add-on
+(`compatible/system/airpods_extension/`) is built from the same sources as the integrated resident.
+
+**Installing** (`app/aap_ctl/aap_install.c`). The app checks the installed `/Library/resident.hbapp` as the boot loader does
+and appends the add-on behind it, as Themer and Layouts do. The add-on becomes the file's entry and calls the
+entry it took over. Every existing byte stays, except in three cases:
+
+- An older AirPods add-on at the end of the file is replaced.
+- An older one that others were added behind is switched off with a flag, and the new one goes to the end.
+- The AirPods code built into releases 0.1.2 and 1.1.3 is switched off. It is recognised by the exact code at 4 or 6 places.
+
+Any other resident with AirPods code is refused. The old file is first saved to `/Library/resident.hbapp.airpods.bak`. Both
+files are read back and compared; if the new one is wrong, the old one is put back. Losing power during the write leaves
+no usable resident until NanoApps is reinstalled.
+
+**Running.** After the resident has set itself up, the add-on wraps the Home controller's dispatch and message
+slots, the volume setter (on top of the EarPods hook, if present) and the trace function that answers service queries.
+It has its own task and timer. If the Home slot does not point into this resident, the shared block is not the known
+version, or AirPods support already runs, it does nothing. Trace tags: `APXARMED`, `APXBT`, `APXVOL`, `APXREADY`; the
+app logs `AAPSETUP` with the `aap_install_t` status.
+
+**Limits.** Themer accepts residents up to 256 KiB of memory; NanoApps 31946cd with the add-on needs 223 KiB. The app
+is close to the 1 MB loader limit (`tools/test_app_memory.py`). Raise `AIRPODS_EXT_VERSION` with every change to the
+add-on, or installed copies are not updated.
+
+Tested on a computer only: 82 saved residents (33 taken, 49 with other AirPods versions refused), Themer's own
+patcher before and after, and ARM emulation.
+
 ## Volume sync
 
 Both directions require a unique AVRCP/A2DP peer with a matching resident-owned AAP channel.

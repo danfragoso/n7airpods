@@ -19,6 +19,9 @@
 #include "lvgl/lvgl.h"
 #include "aap_present.h"
 #include "aap_ui.h"
+#include "aap_install.h"
+#include "airpods_extension.h"
+#include <string.h>
 
 /* ---- resident-owned transport state ---- */
 static hb_aap_state_t *transport(void)
@@ -58,7 +61,47 @@ static void op_prefs(unsigned prefs)
     if (t && (t->prefs & PREF_AVAILABLE)) t->req_prefs = 0x80000000u | prefs;
 }
 
-static const aap_ui_ops_t k_ops = { op_mode, op_ctl, op_connect, op_prefs };
+/* ---- setup: the resident add-on this app carries (aap_install.c) ---- */
+static int s_setup_wait;                /* frames until the write starts, so the page can say so first */
+
+/* The running add-on's version; 0 = none, or support that is part of the resident. */
+static uint32_t running_version(void)
+{
+    void *service = 0;
+    if (!hb_extension_query(hb_shared, AIRPODS_EXT_VERSION_SERVICE, &service)) return 0;
+    const airpods_ext_record_t *r = (const airpods_ext_record_t *)service;
+    return memcmp(r->marker, AIRPODS_EXT_MARKER, sizeof r->marker) == 0 ? r->version : 0;
+}
+
+static void setup_check(void)
+{
+    int works = transport() != 0;
+    uint32_t version = running_version();
+    aap_install_t s;
+    if (works && (!version || version >= AIRPODS_EXT_VERSION)) return;
+    s = aap_install_check();
+    hb_trace_log("AAPSETUP", (uint32_t)s, version);
+    if (works && s != AAP_INST_UPDATE && s != AAP_INST_RESTART) return;
+    aap_ui_set_setup(s, works);
+}
+
+static void op_setup(int accept)
+{
+    if (!accept) { aap_ui_set_setup(AAP_INST_NONE, 0); return; }
+    if (s_setup_wait) return;
+    s_setup_wait = 3;
+    aap_ui_set_setup(AAP_INST_WORKING, 0);
+}
+
+static void setup_tick(void)
+{
+    if (!s_setup_wait || --s_setup_wait) return;
+    aap_install_t s = aap_install_run();
+    hb_trace_log("AAPSETUP", (uint32_t)s, AIRPODS_EXT_VERSION);
+    aap_ui_set_setup(s, 0);
+}
+
+static const aap_ui_ops_t k_ops = { op_mode, op_ctl, op_connect, op_prefs, op_setup };
 
 /* ---- one UI tick: drive the resident's poll, refresh the page ---- */
 #define US() (*(volatile uint32_t *)0x3c700484u)       /* the free-running microsecond counter (hb_time's source) */
@@ -109,6 +152,7 @@ static void aap_tick(void)
         return;
     }
 #endif
+    setup_tick();
     hb_aap_state_t *t = transport();
     /* Home dispatch is quiet while we are the foreground app, so the resident's poll (channel upkeep,
      * LE scan control, queued requests) is driven from here. Everything it does lives in the resident. */
@@ -157,6 +201,7 @@ HB_APP_ENTRY(payload_entry)
     hb_trace_log("AAPA", 2, 0);
     aap_ui_build(lv_screen_active(), 240, 432, &k_ops);
     aap_ui_update(transport(), hb_time_uptime_ms());
+    setup_check();
     extern unsigned int hb_lv_first_refresh_us;      /* sdk/hb_lv_surface.c: the first full-screen refresh */
     hb_trace_log("LVFIRST ", hb_lv_first_refresh_us, 0);
     {   /* the direct presenter, and touch sampling at the frame rate: LVGL reads the touch panel every 30 ms by default,
