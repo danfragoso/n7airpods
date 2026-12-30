@@ -15,7 +15,8 @@
 typedef struct {
     void (*set_mode)(int mode);            /* 1 off, 2 noise cancellation, 3 transparency, 4 adaptive */
     void (*set_ctl)(int id, int value);    /* control id, 1 = on / 2 = off                              */
-    void (*connect)(void);                 /* "Try Again": force the AAP channel to be reopened         */
+    void (*connect)(void);                 /* "Try Again" / "Connect": bring the AirPods back            */
+    void (*set_prefs)(unsigned prefs);     /* PREF_* bits: the settings that live in this iPod           */
 } aap_ui_ops_t;
 
 void aap_ui_build(lv_obj_t *scr, int w, int h, const aap_ui_ops_t *ops);
@@ -32,7 +33,7 @@ int aap_ui_bench_step(uint32_t (*us)(void), aap_bench_log_t log);
 #endif
 
 /* Page-cache bookkeeping for the trace: pictures taken, failed, ms the last one took, biggest free block. */
-/* The device's direct presenter (sdk hb_lv_present565): shows rows sy.. of an RGB565 picture on the display.
+/* The device's direct presenter shows rows sy.. of an RGB565 picture on the display.
  * With one registered, scrolling bypasses LVGL's renderer (see aap_ui.c "page cache"). */
 typedef void (*aap_present_t)(const void *pic, int stride, int pic_h, int sy);
 void aap_ui_set_present(aap_present_t f);

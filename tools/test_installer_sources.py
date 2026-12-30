@@ -179,6 +179,49 @@ class ResidentGuardTests(unittest.TestCase):
         from wrap_resident_slot import validate_slot
         self.assertEqual(validate_slot(self.publish.call_args.args[3].read_bytes())[1], 200)
 
+    @staticmethod
+    def with_themer(slot, pad=0):
+        """Append a stand-in with the V10 layout (marker, wrapper, target slot), as Themer does."""
+        import themer_carry as carry
+        from wrap_resident_slot import validate_slot, wrap_slot
+        raw, version = validate_slot(slot)
+        image, span, relocs = carry._parse(raw)
+        base = span + pad
+        ext = bytearray(0x2708)
+        ext[0x100:0x100 + len(carry.MARKER)] = carry.MARKER
+        struct.pack_into("<I", ext, 0x200, base + 0x100)
+        call, original = carry._registration_call(image)
+        struct.pack_into("<I", ext, carry.TARGET_SLOT_OFFSET, original | 1)
+        out = bytearray(image) + bytes(base - len(image)) + ext
+        out[call:call + 4] = carry._encode_bl(call, base + carry.WRAPPER_OFFSET)
+        relocs += [base + 0x200, base + carry.TARGET_SLOT_OFFSET]
+        header = bytearray(raw[:24])
+        struct.pack_into("<3I", header, 8, len(out), base + 0x3000, len(relocs))
+        return wrap_slot(bytes(header + out) + struct.pack(f"<{len(relocs)}I", *relocs), version)
+
+    def test_replacement_keeps_installed_themer(self):
+        from wrap_resident_slot import wrap_slot
+        image = (self.root / "system/silver_resident/build/silver_resident.hbapp").read_bytes()
+        # The old resident has a different span, so every extension address must move.
+        installed = self.with_themer(self.previous, pad=0x40)
+        self.current.write_bytes(installed)
+        self.saved.write_bytes(installed)
+        with self.assertRaises(StopIteration):
+            self.deploy_with(self.saved)
+        self.assertEqual(self.publish.call_args.args[3].read_bytes(),
+                         self.with_themer(wrap_slot(image, 200)))
+
+    def test_unrecognized_themer_layout_stops_before_writing(self):
+        import themer_carry as carry
+        from wrap_resident_slot import validate_slot, wrap_slot
+        raw = bytearray(validate_slot(self.previous)[0])
+        raw[24 + 0x9000:24 + 0x9000 + len(carry.MARKER)] = carry.MARKER
+        self.current.write_bytes(wrap_slot(bytes(raw), 100))
+        self.saved.write_bytes(self.current.read_bytes())
+        with self.assertRaisesRegex(SystemExit, "Themer"):
+            self.deploy_with(self.saved)
+        self.publish.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

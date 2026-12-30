@@ -136,8 +136,10 @@ static void set_hh(lv_obj_t *o, int h) { if (lv_obj_get_style_height(o, LV_PART_
 static void set_pos(lv_obj_t *o, int x, int y) { if (lv_obj_get_style_x(o, LV_PART_MAIN) != x || lv_obj_get_style_y(o, LV_PART_MAIN) != y) lv_obj_set_pos(o, x, y); }
 
 /* ------------------------------------------------------------------ widgets ---- */
-#define NTG 2
+#define NTG 3
+#define ID_PREF_EAR (-1)               /* not a control of the AirPods: this iPod's own setting */
 static const struct { const char *label; int id; uint16_t feat; } TG[NTG] = {
+    { "Automatic Ear Detection",      ID_PREF_EAR,     AF_EAR_DETECT },
     { "Conversation Awareness",       CTL_CONV_DETECT, AF_CONV_AWARE },
     { "Noise Cancellation with One AirPod", CTL_ONE_BUD_NC,  AF_ONE_BUD_NC },
 };
@@ -151,6 +153,7 @@ static struct {
     lv_obj_t *led;
     lv_obj_t *nc_head, *seg_box, *pill, *seg[4], *nc_caption;
     lv_obj_t *set_head, *set_box, *row[NTG], *sep[NTG], *track[NTG], *knob[NTG], *notice;
+    lv_obj_t *con_head, *con_box, *con_row[2], *con_tick[2], *con_note;
     lv_obj_t *about_head, *about_box, *about_val[3];
     /* the empty / connecting state */
     lv_obj_t *empty, *e_title, *e_body, *e_btn, *e_dim[3], *e_img[3], *e_fb[3];
@@ -264,7 +267,16 @@ static void refresh(void) { aap_ui_force(); }
 
 static void on_seg(lv_event_t *e);
 static void on_row(lv_event_t *e);
-static void on_retry(lv_event_t *e) { (void)e; if (s_ops && s_ops->connect) s_ops->connect(); }
+static uint32_t s_connect_until;                                        /* "Connect" was tapped: say so until then */
+static void on_retry(lv_event_t *e)
+{
+    (void)e;
+    if (!s_ops || !s_ops->connect) return;
+    if (s_t && !s_t->link_avdtp && s_t->remembered) s_connect_until = (s_now + 12000u) | 1u;
+    s_ops->connect();
+    refresh();
+}
+static void on_con(lv_event_t *e);
 
 /* optimistic selections awaiting the AirPods' echo */
 static struct { uint8_t want; uint32_t t0; } PM;                         /* listening mode */
@@ -281,10 +293,30 @@ static void on_seg(lv_event_t *e)
     refresh();
 }
 
+/* What the settings are, or will be once the resident has taken the last tap. */
+static unsigned prefs_now(void)
+{
+    uint32_t v = s_t->req_prefs ? s_t->req_prefs : s_t->prefs;
+    return v & (PREF_EAR_DETECT | PREF_AUTO_CONNECT);
+}
+
+static void on_con(lv_event_t *e)
+{
+    int last = (int)(intptr_t)lv_event_get_user_data(e);
+    if (!s_t || !s_ops || !s_ops->set_prefs) return;
+    s_ops->set_prefs(last ? prefs_now() & ~PREF_AUTO_CONNECT : prefs_now() | PREF_AUTO_CONNECT);
+    refresh();
+}
+
 static void on_row(lv_event_t *e)
 {
     int i = (int)(intptr_t)lv_event_get_user_data(e);
     if (!s_t || !s_t->cid || i < 0 || i >= NTG) return;
+    if (TG[i].id == ID_PREF_EAR) {
+        if (s_ops && s_ops->set_prefs) s_ops->set_prefs(prefs_now() ^ PREF_EAR_DETECT);
+        refresh();
+        return;
+    }
     int want = s_tg_shown[i] ? 2 : 1;
     PT[i].want = (uint8_t)want; PT[i].seq0 = s_t->ctl_seq[TG[i].id]; PT[i].t0 = s_now;
     if (s_ops && s_ops->set_ctl) s_ops->set_ctl(TG[i].id, want);
@@ -468,6 +500,26 @@ void aap_ui_build(lv_obj_t *scr, int w, int h, const aap_ui_ops_t *ops)
     }
     U.notice = para(U.content, M + 14, 490, CW - 28, " ", F_SMALL, C_AMBER, LV_TEXT_ALIGN_LEFT);
 
+    /* CONNECT TO THIS IPOD: one of two */
+    static const char *con[2] = { "Automatically", "When Last Connected to This iPod" };
+    U.con_head = lbl(U.content, M + 14, 500, CW, "CONNECT TO THIS IPOD", F_SMALL, C_DIM, LV_TEXT_ALIGN_LEFT);
+    U.con_box = mk(U.content, M, 520, CW, 2 * ROW_H);
+    lv_obj_set_style_bg_color(U.con_box, lv_color_hex(C_CELL), 0);
+    lv_obj_set_style_bg_opa(U.con_box, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(U.con_box, 10, 0);
+    for (int i = 0; i < 2; i++) {
+        U.con_row[i] = mk(U.con_box, 0, i * ROW_H, CW, ROW_H);
+        lv_obj_set_style_radius(U.con_row[i], 10, 0);
+        lv_obj_set_style_bg_color(U.con_row[i], lv_color_hex(0xFFFFFF), LV_STATE_PRESSED);
+        lv_obj_set_style_bg_opa(U.con_row[i], LV_OPA_10, LV_STATE_PRESSED);
+        lv_obj_add_flag(U.con_row[i], LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(U.con_row[i], on_con, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        para(U.con_row[i], 14, i ? 10 : 18, CW - 14 - 44, con[i], F_SMALL, C_TEXT, LV_TEXT_ALIGN_LEFT);
+        U.con_tick[i] = lbl(U.con_row[i], CW - 36, 18, 22, LV_SYMBOL_OK, F_SYMBOL, C_BLUE, LV_TEXT_ALIGN_RIGHT);
+        if (!i) shape(U.con_row[i], 14, ROW_H - 1, CW - 14, 1, 0, C_SEP);
+    }
+    U.con_note = para(U.content, M + 14, 640, CW - 28, " ", F_SMALL, C_DIM, LV_TEXT_ALIGN_LEFT);
+
     /* ABOUT */
     static const char *about[3] = { "Model", "Serial", "Firmware" };
     U.about_head = lbl(U.content, M + 14, 520, CW, "ABOUT", F_SMALL, C_DIM, LV_TEXT_ALIGN_LEFT);
@@ -514,6 +566,8 @@ typedef struct {
     uint8_t tg[NTG];                    /* toggles shown on (after optimistic overrides) */
     uint8_t notice;                     /* an ignored change is being reported */
     uint8_t art;                        /* picture set of the model, 0 = none */
+    uint8_t con;                        /* connect to this iPod: 0 not offered, 1 automatically, 2 when last connected */
+    uint8_t known;                      /* the empty page can offer to connect */
 } view_t;
 static view_t s_last;
 static int s_have_last;
@@ -535,7 +589,10 @@ static void compute(const hb_aap_state_t *t, uint32_t now, view_t *v)
     if (!t) { copy(v->name, sizeof v->name, "AirPods"); v->feat = AF_CASE; return; }
 
     int connected = t->cid && t->rx_count;
-    v->state = connected ? 2 : ((t->cid || t->link_avdtp) ? 1 : 0);
+    if (connected || t->link_avdtp || (int32_t)(now - s_connect_until) > 0) s_connect_until = 0;
+    v->state = connected ? 2 : ((t->cid || t->link_avdtp || s_connect_until) ? 1 : 0);
+    v->known = t->remembered != 0;
+    if (t->prefs & PREF_AVAILABLE) v->con = (prefs_now() & PREF_AUTO_CONNECT) ? 1 : 2;
     const aap_model_t *m = aap_model_find(t->le_model, t->dev_model, t->dev_name);
     v->feat = m->feat;
     v->art = m->art;
@@ -571,6 +628,7 @@ static void compute(const hb_aap_state_t *t, uint32_t now, view_t *v)
 
     /* toggles: actual state, overridden by a tap until the AirPods echo it (or ignore it) */
     for (int i = 0; i < NTG; i++) {
+        if (TG[i].id == ID_PREF_EAR) { v->tg[i] = (prefs_now() & PREF_EAR_DETECT) != 0; continue; }
         unsigned id = (unsigned)TG[i].id;
         int on = t->ctl_val[id] == 1;
         if (PT[i].want) {
@@ -597,7 +655,9 @@ static void apply(const view_t *v)
         set_text(U.e_title, connecting ? "Connecting..." : "Connect Your\nAirPods");
         set_yy(U.e_body, connecting ? 196 : 222);
         set_text(U.e_body, connecting ? "Setting up the link to your AirPods."
+                          : v->known ? "Put them in your ears and tap Connect, or press play on this iPod."
                           : "Pair or connect your AirPods in Settings > Bluetooth. Their battery and controls appear here.");
+        set_text(U.e_btn, !connecting && v->known ? "Connect" : "Try Again");
         const aap_art_t *ea = aap_art_get(v->art ? v->art : 6);          /* unknown model: a generic pair of the current design */
         for (int k = 0; k < 3; k++) {
             set_hidden(U.e_dim[k], 0);
@@ -673,7 +733,7 @@ static void apply(const view_t *v)
     /* settings rows this model has, stacked from the top of the box */
     int y = nc ? NC_Y + 106 : NC_Y + 2, vis = 0, last = -1;
     for (int i = 0; i < NTG; i++) {
-        int show = (f & TG[i].feat) != 0;
+        int show = (f & TG[i].feat) != 0 && (TG[i].id != ID_PREF_EAR || v->con);
         set_hidden(U.row[i], !show);
         if (!show) continue;
         set_yy(U.row[i], vis * ROW_H);
@@ -691,6 +751,18 @@ static void apply(const view_t *v)
         set_yy(U.notice, y + 20 + vis * ROW_H + 6);
         set_text(U.notice, v->notice ? "Could not reach the AirPods. Try again." : " ");
         y = y + 20 + vis * ROW_H + 6 + 38;                       /* the note may need two lines: reserve them */
+    }
+
+    /* connect to this iPod */
+    set_hidden(U.con_head, !v->con); set_hidden(U.con_box, !v->con); set_hidden(U.con_note, !v->con);
+    if (v->con) {
+        set_yy(U.con_head, y + 6);
+        set_yy(U.con_box, y + 26);
+        for (int i = 0; i < 2; i++) set_hidden(U.con_tick[i], v->con != i + 1);
+        set_yy(U.con_note, y + 26 + 2 * ROW_H + 6);
+        set_text(U.con_note, v->con == 1 ? "Pressing play on this iPod connects your AirPods."
+                                         : "Pressing play connects them unless another device used them last.");
+        y = y + 26 + 2 * ROW_H + 6 + 54;
     }
 
     /* about, then the scroll extent */

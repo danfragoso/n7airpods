@@ -1,4 +1,4 @@
-AirPods 1.1.3 for iPod nano 7G running firmware 1.1.2 and NanoApps 31946cd
+AirPods 1.1.4 for iPod nano 7G running firmware 1.1.2 and NanoApps 31946cd
 Experimental. The matching app and resident were tested on one iPod nano.
 Apple retains copyright in the product images and icon artwork.
 

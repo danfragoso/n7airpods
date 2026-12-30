@@ -6,6 +6,7 @@
 #include <string.h>
 #include <time.h>
 #include "lvgl/lvgl.h"
+#include "aap_present.h"
 #include "aap_ui.h"
 
 static uint32_t g_now = 90000;
@@ -28,8 +29,9 @@ static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px)
     int w = a->x2 - a->x1 + 1;
     g_flush_px += (long)w * (a->y2 - a->y1 + 1); g_flush_n++;
     if (g_flush_log) printf("    flush %d,%d..%d,%d  (%d x %d)\n", a->x1, a->y1, a->x2, a->y2, w, a->y2 - a->y1 + 1);
-    for (int y = a->y1; y <= a->y2; y++)
-        memcpy(g_fb + ((size_t)y * g_w + a->x1) * 4, g_buf + ((size_t)y * g_w + a->x1) * 4, (size_t)w * 4);
+    if (g_buf != g_fb)
+        for (int y = a->y1; y <= a->y2; y++)
+            memcpy(g_fb + ((size_t)y * g_w + a->x1) * 4, g_buf + ((size_t)y * g_w + a->x1) * 4, (size_t)w * 4);
     lv_display_flush_ready(d);
 }
 
@@ -45,19 +47,9 @@ static void dump(const char *base, const char *tag)
     fclose(f);
 }
 
-/* the desktop twin of the device's hb_lv_present565: RGB565 rows -> the "display" */
-static void host_present(const void *pic, int stride, int pic_h, int sy)
-{
-    if (sy + g_h > pic_h) sy = pic_h - g_h;
-    for (int y = 0; y < g_h; y++) {
-        const uint16_t *s = (const uint16_t *)((const uint8_t *)pic + (size_t)(sy + y) * stride);
-        uint32_t *o = (uint32_t *)g_fb + (size_t)y * g_w;
-        for (int x = 0; x < g_w; x++) {
-            uint32_t p = s[x];
-            o[x] = 0xff000000u | ((((p >> 11) * 2106) >> 8) << 16) | (((((p >> 5) & 63) * 1037) >> 8) << 8) | (((p & 31) * 2106) >> 8);   /* LVGL's rounding */
-        }
-    }
-}
+void *hb_lv_framebuffer(void) { return g_fb; }
+int hb_lv_fb_width(void) { return g_w; }
+int hb_lv_fb_height(void) { return g_h; }
 
 static void setstr(char *d, size_t n, const char *s) { strncpy(d, s, n - 1); d[n - 1] = 0; }
 
@@ -67,6 +59,7 @@ static void scenario(int n)
     st.magic = HB_AAP_SHARED_MAGIC; st.abi = HB_AAP_SHARED_ABI; st.size = sizeof st;
     st.batt_l = st.batt_r = st.batt_c = -1; st.le_l = st.le_r = st.le_c = -1; st.mode_seen = -1;
     memset((void *)st.ctl_val, 0xff, sizeof st.ctl_val); memset((void *)st.ctl_val2, 0xff, sizeof st.ctl_val2);
+    st.prefs = PREF_AVAILABLE | PREF_EAR_DETECT | PREF_AUTO_CONNECT;
     st.le_variant = 2; st.le_scan_rc = 0; st.le_raw = 41; st.le_adv = 5; st.le_scans = 2;
     switch (n) {
     case 0:   /* Pro 2 (USB-C), connected, noise cancellation, bud charging in case */
@@ -83,19 +76,18 @@ static void scenario(int n)
         st.batt_l = 92; st.st_l = 2; st.batt_r = 100; st.st_r = 2; st.batt_c = 71; st.st_c = 4;
         setstr(st.dev_name, sizeof st.dev_name, "Jordan's AirPods Pro"); setstr(st.dev_model, sizeof st.dev_model, "A2084");
         setstr(st.dev_serial, sizeof st.dev_serial, "F4KE5N0BBBBB"); setstr(st.dev_fw, sizeof st.dev_fw, "4E71");
-        st.ctl_val[CTL_EAR_DETECT] = 1; st.ctl_val[CTL_ONE_BUD_NC] = 2; st.ctl_val[CTL_CLICK_HOLD] = 1; st.ctl_val2[CTL_CLICK_HOLD] = 5;
+        st.ctl_val[CTL_ONE_BUD_NC] = 2; st.ctl_val[CTL_CLICK_HOLD] = 1; st.ctl_val2[CTL_CLICK_HOLD] = 5;
         break;
     case 2:   /* AirPods 3, basic */
         st.cid = 5; st.rx_count = 12;
         st.batt_l = 45; st.st_l = 2; st.batt_r = 12; st.st_r = 2; st.batt_c = 100; st.st_c = 1;
         setstr(st.dev_name, sizeof st.dev_name, "Sam's AirPods"); setstr(st.dev_model, sizeof st.dev_model, "A2565");
-        st.ctl_val[CTL_EAR_DETECT] = 2;
+        st.prefs = PREF_AVAILABLE;               /* both settings the other way */
         break;
     case 3:   /* AirPods Max */
         st.cid = 5; st.rx_count = 12; st.mode_seen = 1; st.batt_l = 64; st.st_l = 2;
         st.le_model = 0x0a20;
         setstr(st.dev_name, sizeof st.dev_name, "Studio Max"); setstr(st.dev_model, sizeof st.dev_model, "A2096");
-        st.ctl_val[CTL_EAR_DETECT] = 1;
         break;
     case 7:   /* Pro 2 again, with the "did not accept" note showing (see aap_ui_preview_notice) */
         st.cid = 5; st.rx_count = 30; st.mode_seen = 4;
@@ -110,7 +102,7 @@ static void scenario(int n)
         st.cid = 5; st.rx_count = 30; st.mode_seen = 3; st.le_model = 0x2720;
         st.batt_l = 64; st.st_l = 2; st.batt_r = 71; st.st_r = 2; st.batt_c = 38; st.st_c = 1;
         setstr(st.dev_name, sizeof st.dev_name, "Alex's AirPods"); setstr(st.dev_model, sizeof st.dev_model, "A3063");
-        st.ctl_val[CTL_CONV_DETECT] = 1; st.ctl_val[CTL_ONE_BUD_NC] = 1; st.ctl_val[CTL_EAR_DETECT] = 1;
+        st.ctl_val[CTL_CONV_DETECT] = 1; st.ctl_val[CTL_ONE_BUD_NC] = 1;
         break;
     case 9:   /* a model the table does not know: drawn stand-ins */
         st.cid = 5; st.rx_count = 30;
@@ -134,6 +126,9 @@ static void scenario(int n)
         break;
     case 4:   /* no AirPods link at all: the empty state */
         break;
+    case 13:  /* no link, but the resident remembers the AirPods: offers to connect */
+        st.remembered = 1;
+        break;
     case 6:   /* A2DP is up, the AAP session is not yet: "Connecting..." */
         st.link_avdtp = 2;
         break;
@@ -153,7 +148,7 @@ int main(int argc, char **argv)
     lv_init();
     lv_tick_set_cb(host_ms);
     lv_display_t *d = lv_display_create(g_w, g_h);
-    g_buf = malloc((size_t)g_w * g_h * 4);
+    g_buf = g_fb;
     lv_display_set_buffers(d, g_buf, NULL, (uint32_t)((size_t)g_w * g_h * 4), LV_DISPLAY_RENDER_MODE_DIRECT);
     lv_display_set_flush_cb(d, flush_cb);
     scenario(sc);
@@ -222,7 +217,7 @@ int main(int argc, char **argv)
         lv_indev_set_scroll_limit(in, 10);
         lv_obj_t *pg = lv_obj_get_child(lv_screen_active(), 0);
         int fast = getenv("FASTPATH") != NULL;
-        if (fast) aap_ui_set_present(host_present);
+        if (fast) aap_ui_set_present(aap_present565);
         printf("path: %s\n", fast ? "direct present (device)" : "image swap");
         for (int i = 0; i < 30; i++) step(100);            /* idle: the picture gets drawn after ~400 ms */
         uint32_t tk, fl, ms, fb; aap_ui_snap_stats(&tk, &fl, &ms, &fb);

@@ -33,6 +33,7 @@
 #include "hb_silver_uitask.h"
 #include "compat_fixes.h"
 #include "avrcp_probe.h"
+#include "airpods_volume_sync.h"
 #include "avrcp_test.h"
 #include "avrcp_volume.h"
 #include <stddef.h>
@@ -173,6 +174,7 @@ void btl_mark(const char *tag, uint32_t a, uint32_t b)
 #define AVRCP_PROBE_FN 0x080e3750u
 #define AVRCP_SEND_FN  0x080ef6d4u
 #define AVRCP_PROBE_PATH "/Apps/Data/avrcp-probe.on"
+#define AVRCP_OUTBOUND_VOLUME_SYNC_PATH "/Apps/Data/airpods-volume-outbound.on"
 #define AVRCP_TEST_PATH "/Apps/Data/avrcp-test-once"
 #define AVRCP_DISPATCH_TEST_PATH "/Apps/Data/avrcp-dispatch-once"
 #define AVRCP_COMMAND_FN 0x080f0948u
@@ -193,6 +195,8 @@ static uint8_t s_avrcp_send_tramp[24] __attribute__((aligned(8)));
 static avrcp_test_state_t s_avrcp_test;
 static avrcp_dispatch_test_t s_avrcp_dispatch_test;
 static uint8_t s_avrcp_probe_enabled;
+static uint8_t s_avrcp_volume_sync_enabled;
+static uint8_t s_avrcp_outbound_enabled;
 static int s_avrcp_receive_result;
 typedef uint32_t (*avrcp_receive_fn)(uint32_t, const uint8_t *, uint32_t);
 typedef uint32_t (*avrcp_send_fn)(uint32_t, uint32_t, uint32_t, uint32_t, const uint8_t *, uint32_t);
@@ -222,19 +226,43 @@ static void btl_avrcp_dispatch_callback(void *arg)
              *(volatile uint32_t *)CURRENT_TCB_PTR);
 }
 
+static int btl_avrcp_audio_peer_matches(uint32_t cid)
+{
+    unsigned audio_cid;
+    uint8_t audio_peer[6];
+    return hb_aap_avrcp_find_peer(&audio_cid, audio_peer) && audio_cid == cid;
+}
+
 __attribute__((section(".text.hook"), used, noinline))
 static uint32_t btl_avrcp_receive(uint32_t cid, const uint8_t *p, uint32_t n)
 {
+    if (s_avrcp_outbound_enabled && !s_avrcp_probe_enabled &&
+        !s_avrcp_volume_sync_enabled) {
+        int peer_match = btl_avrcp_audio_peer_matches(cid);
+        avrcp_absolute_volume_response_t response;
+        int set_response =
+            peer_match && avrcp_absolute_volume_response_packet(p, n, &response);
+        uint32_t result = s_avrcp_orig(cid, p, n);
+        if (peer_match) {
+            if (set_response) aap_volume_sync_set_response(cid, &response);
+            aap_volume_sync_receiver_context(btlog_avrcp_current_task());
+        }
+        return result;
+    }
+
     uintptr_t addr = (uintptr_t)p;
     uint32_t header, detail;
     uint8_t peer[6], volume_peer[6], volume = 0;
     int test = 0, key_seen = 0, key_is_airpods = 0;
     int volume_seen = 0;
+    int outbound_peer_match = 0;
     avrcp_volume_notification_t notification;
     uint8_t key = 0;
     uint32_t media_before = 0xffffffffu;
     if (addr >= 0x08000000u && addr < 0x0c000000u &&
         n <= 0x0c000000u - addr && avrcp_probe_packet(p, n, &header, &detail)) {
+        if (s_avrcp_outbound_enabled)
+            outbound_peer_match = btl_avrcp_audio_peer_matches(cid);
         if (s_avrcp_probe_enabled) btl_mark("AVCTP", header, detail);
         if (s_avrcp_probe_enabled && avrcp_probe_play_pause(p, n, &key)) {
             key_seen = 1;
@@ -245,16 +273,21 @@ static uint32_t btl_avrcp_receive(uint32_t cid, const uint8_t *p, uint32_t n)
         if (avrcp_volume_notification(p + 3, n - 3u, p[0], &notification)) {
             int peer_match = hb_aap_avrcp_test_peer(cid, volume_peer);
             volume_seen = peer_match;
-            if (s_avrcp_probe_enabled)
+            if (s_avrcp_probe_enabled) {
                 btl_mark("AVVOL", ((uint32_t)notification.response << 24) |
                                   ((uint32_t)notification.volume << 16) | (cid & 0xffffu),
                          peer_match ? 1u : 0u);
+                if (peer_match)
+                    btl_mark("AVRXTASK", btlog_avrcp_current_task(),
+                             ((cid & 0xffffu) << 16) |
+                             ((uint32_t)notification.response << 8) | notification.volume);
+            }
         }
         int volume_event_supported =
             avrcp_volume_event_supported(p + 3, n - 3u, p[0], 0x0du);
         if (volume_event_supported >= 0) {
             int peer_match = hb_aap_avrcp_test_peer(cid, volume_peer);
-            if (peer_match) {
+            if (peer_match && !s_avrcp_outbound_enabled) {
                 aap_volume_sync_capability_response(cid, volume_peer,
                                                     volume_event_supported);
                 if (s_avrcp_probe_enabled)
@@ -299,7 +332,9 @@ static uint32_t btl_avrcp_receive(uint32_t cid, const uint8_t *p, uint32_t n)
         }
     }
     uint32_t result = s_avrcp_orig(cid, p, n);
-    if (volume_seen)
+    if (s_avrcp_outbound_enabled && outbound_peer_match)
+        aap_volume_sync_receiver_context(btlog_avrcp_current_task());
+    if (volume_seen && !s_avrcp_outbound_enabled)
         aap_volume_sync_notification(cid, volume_peer, &notification,
                                      btlog_avrcp_current_task());
     if (key_seen && key_is_airpods) {
@@ -332,6 +367,10 @@ static uint32_t btl_avrcp_send(uint32_t peer, uint32_t pid, uint32_t label, uint
         avrcp_probe_payload(p, n, (uint8_t)((label << 4) | (direction == 2u ? 2u : 0u)),
                             &header, &detail)) {
         btl_mark("AVTX", header, detail);
+        if (direction == 1u && ((detail >> 16) & 0xffu) == 0x50u)
+            btl_mark("AVTXTASK", btlog_avrcp_current_task(),
+                     ((label & 0x0fu) << 28) | ((direction & 0x03u) << 26) |
+                     (((detail >> 16) & 0xffu) << 8) | (detail & 0xffu));
         if (direction == 1u && __atomic_load_n(&s_avrcp_dispatch_test.task, __ATOMIC_ACQUIRE)) {
             uint32_t task = avrcp_dispatch_sample(&s_avrcp_dispatch_test, hb_time_uptime_ms());
             if (task) btl_mark("AVDSEND", task, *(volatile uint32_t *)CURRENT_TCB_PTR);
@@ -373,12 +412,28 @@ int btlog_avrcp_ready(void)
     return s_avrcp_receive_result == 1;
 }
 
+int btlog_avrcp_sender_ready(void)
+{
+    return memcmp((const void *)AVRCP_COMMAND_FN, s_avrcp_command_stock,
+                  sizeof s_avrcp_command_stock) == 0 &&
+           memcmp((const void *)0x081014ecu, s_avrcp_transaction_stock,
+                  sizeof s_avrcp_transaction_stock) == 0;
+}
+
 uint32_t btlog_avrcp_set_absolute_volume(const uint8_t peer[6], uint8_t volume)
+{
+    return btlog_avrcp_set_absolute_volume_with_label(peer, volume, 0);
+}
+
+uint32_t btlog_avrcp_set_absolute_volume_with_label(const uint8_t peer[6], uint8_t volume,
+                                                    uint8_t *label_out)
 {
     uint8_t body[8], label = 0xffu;
     avrcp_test_body(body, volume);
     avrcp_test_command_t command = { 0u, 9u, 0u, 0u, body, sizeof body };
-    return ((avrcp_command_fn)(AVRCP_COMMAND_FN | 1u))(peer, &label, &command);
+    uint32_t result = ((avrcp_command_fn)(AVRCP_COMMAND_FN | 1u))(peer, &label, &command);
+    if (!result && label_out) *label_out = label;
+    return result;
 }
 
 uint32_t btlog_avrcp_register_volume_notification(const uint8_t peer[6])
@@ -549,9 +604,13 @@ void btl_wrapper(void)
 int btlog_install(void)
 {
     s_avrcp_probe_enabled = (uint8_t)hb_fs_exists(AVRCP_PROBE_PATH);
-    int legacy_volume = !hb_fs_exists(STOCK_VOLUME_SYNC_OFF_PATH) &&
-                        hb_fs_exists(AVRCP_VOLUME_SYNC_PATH);
-    int receive_rc = (s_avrcp_probe_enabled || legacy_volume)
+    int volume_off = hb_fs_exists(STOCK_VOLUME_SYNC_OFF_PATH);
+    s_avrcp_volume_sync_enabled =
+        (uint8_t)(!volume_off && hb_fs_exists(AVRCP_VOLUME_SYNC_PATH));
+    s_avrcp_outbound_enabled =
+        (uint8_t)(!volume_off && hb_fs_exists(AVRCP_OUTBOUND_VOLUME_SYNC_PATH));
+    int receive_rc = (s_avrcp_probe_enabled || s_avrcp_volume_sync_enabled ||
+                      s_avrcp_outbound_enabled)
                    ? btl_avrcp_install() : 0;
     if (s_avrcp_probe_enabled)
         hb_trace_log("AVPRBEN ", 1u, (uint32_t)receive_rc);

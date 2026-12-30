@@ -1,6 +1,6 @@
 # How it works
 
-This document describes the experimental extension workflow. The 1.1.3 workflow instead builds a replacement
+This document describes the experimental extension workflow. The 1.1.4 workflow instead builds a replacement
 resident from `integration/compatible/` and a matching query-based app. It includes the stock-path volume bridge
 and snapshot service. The matching app and resident were tested on one nano. Neither workflow establishes
 compatibility with arbitrary modified residents.
@@ -41,7 +41,8 @@ working. So:
 - The app **only reads** `hb_aap_state_t` and **records intent** in it: the mode it wants (`req_mode`), a setting
   to change (`req_ctl`), "try to connect" (`want_open`). A tap never touches Bluetooth.
 - The resident acts on those on its next poll. While the app is in the foreground the app's frame callback drives
-  the poll (the home screen's dispatch is quiet then); otherwise the existing resident is responsible for polling.
+  the poll. On every other screen the resident's own Home-controller timer does, about once a second; Home dispatch
+  alone is not enough because it stops when the user leaves the home screen.
 
 ## Opening the channel
 
@@ -103,19 +104,19 @@ not publish it until device compatibility and recovery are validated.
 ## Making the page fast
 
 The nano's CPU is slow and the framebuffer is uncached, so how the page draws matters more than what it draws.
-Measured on the device:
 
-- LVGL's renderer reads and writes every pixel it blends. Doing that on the framebuffer is slow, so the page
-  renders into a **cached back buffer** and only the dirty rectangles are copied out (5.9 ms for a full screen).
-- A full live redraw of the page costs 30-34 ms, too slow for scrolling. So when the page is idle it **snapshots
-  itself** as one RGB565 picture, and while you scroll, a small routine (`hb_lv_present565`) copies a window of that
+- The app uses a private 384 KiB LVGL pool and renders directly into the framebuffer to reduce the contiguous
+  allocation needed at launch. This removes the old 405 KiB cached back buffer; live redraws may be slower.
+  The smaller build and its performance have not yet been tested on the device.
+- A full live redraw previously cost 30-34 ms with the cached buffer. When the page is idle it **snapshots
+  itself** as one RGB565 picture, and while you scroll, a small routine (`aap_present565`) copies a window of that
   picture straight to the display, bypassing LVGL's generic (and slow, about 190 ns per pixel) image blend. A scroll
-  frame costs about 8.4 ms, so scrolling runs at roughly 50-60 fps. When the finger lifts, LVGL takes over again
+  frame previously cost about 8.4 ms with the cached-back-buffer build. When the finger lifts, LVGL takes over again
   and redraws live.
 - Colours are quantised the same way in both paths, so the picture and the live page agree to the pixel.
 - Taps repaint only what changed: setters compare against the current style first, because LVGL repaints on every
   set call even when the value is the same. The selection pill and the switch knob animate over 100-120 ms.
 - The typeface is Inter (an open, screen-first face close to the iOS system font), subset to ASCII.
 
-If you build on this: `UIFRM`, `UIPRES`, `UIREN`, `UIFLUSH` and `UISNAP` lines in `./start trace` report the
+If you build on this: `UIFRM`, `UIPRES`, `UIREN` and `UISNAP` lines in `./start trace` report the
 frame rate, present cost, render cost and snapshot state.

@@ -53,6 +53,7 @@ class Machine:
         self.uc.mem_map(0x08000000, 0x02000000)
         self.uc.mem_write(BASE, bytes(loaded))
         self.files = set()
+        self.limit = 0                          # Settings > Volume Limit, 0 = never set
         self.now = 100
         self.calls = []
         self.mock_peer = True
@@ -70,7 +71,7 @@ class Machine:
         self.word(self.VTABLE + 0x88, self.MAXIMUM | 1)
         self.word(self.VTABLE + 0x74, self.SETTER | 1)
         self.word(0x0890B950, self.TASK)
-        self.uc.hook_add(UC_HOOK_CODE, self.service)
+        self.hook = self.uc.hook_add(UC_HOOK_CODE, self.service)
 
     def addr(self, symbol):
         return BASE + (self.syms[symbol] & ~1)
@@ -95,10 +96,13 @@ class Machine:
                 self.word(r0, self.cid)
                 uc.mem_write(r1, self.peer)
                 r0 = 1
+        elif addr == self.addr("hb_settings_get_int"):
+            assert bytes(uc.mem_read(r0, 21)) == b"Playback.VolumeLimit\0"
+            r0 = self.limit or r1
         elif addr == self.addr("hb_trace_log"):
             r0 = 0
         elif addr == self.MAXIMUM:
-            r0 = 128
+            r0 = 256
         elif addr == self.SETTER:
             self.calls.append(("volume_set", r1, r2))
             self.word(self.MANAGER + 0x6C, r1)
@@ -181,7 +185,7 @@ class StockVolumeTests(unittest.TestCase):
         self.assertEqual(m.calls, [])
         m.now = 250
         m.call("stock_volume_sync_poll")
-        self.assertEqual(m.calls, [("volume_set", 65, 1)])
+        self.assertEqual(m.calls, [("volume_set", 129, 1)])
         m.calls.clear()
         m.call("stock_volume_sync_poll")
         self.assertEqual(m.calls, [])
@@ -223,7 +227,7 @@ class StockVolumeTests(unittest.TestCase):
         m.event(64, through_logger=True)
         m.now = 200
         m.call("stock_volume_sync_poll")
-        self.assertEqual(m.calls, [("volume_set", 65, 1)])
+        self.assertEqual(m.calls, [("volume_set", 129, 1)])
 
     def test_both_receipt_and_application_require_owned_aap(self):
         for channels in (AUDIO, AUDIO + [AAP], AUDIO + [AAP, AAP]):
@@ -263,7 +267,7 @@ class StockVolumeTests(unittest.TestCase):
             m.event(32, through_logger=True)
             m.now += 100
             m.call("stock_volume_sync_poll")
-            self.assertEqual(m.calls, [("volume_set", 32, 1)])
+            self.assertEqual(m.calls, [("volume_set", 65, 1)])
 
     def test_off_marker_prevents_legacy_receiver_and_sync(self):
         m = Machine()

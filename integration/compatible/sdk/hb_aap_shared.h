@@ -14,7 +14,7 @@
 #include <stdint.h>
 
 #define HB_AAP_SHARED_MAGIC 0x32504141u   /* 'AAP2' */
-#define HB_AAP_SHARED_ABI   11u
+#define HB_AAP_SHARED_ABI   12u
 
 typedef struct {
     uint32_t magic;              /* HB_AAP_SHARED_MAGIC                          */
@@ -81,7 +81,19 @@ typedef struct {
     volatile uint32_t link_avdtp;   /* open AVDTP channels right now: 0 = no AirPods link, else A2DP is up */
     volatile uint8_t  ctl_seq[64];  /* counts control notifications per id: an echo is detectable even when
                                        the value did not change (a setting the AirPods ignore never echoes) */
+
+    /* ---- settings of this iPod (ABI 12) ----
+     * They live in the resident and in its file, not in the AirPods, so they apply at once. */
+    volatile uint32_t prefs;        /* PREF_* bits in effect                                  */
+    volatile uint32_t req_prefs;    /* app -> resident: 0x80000000 | PREF_* bits, then cleared */
+    volatile uint32_t remembered;   /* 1 = AirPods to reconnect to are known                  */
+    volatile uint32_t req_connect;  /* app -> resident: 1 = connect to them, then cleared     */
 } hb_aap_state_t;
+
+#define PREF_EAR_DETECT   (1u << 0)  /* pause when an AirPod is taken out, resume when it is back */
+#define PREF_AUTO_CONNECT (1u << 1)  /* pressing play connects the AirPods even if another device used them last;
+                                      * clear: only if this iPod was the last to use them */
+#define PREF_AVAILABLE    (1u << 31) /* set by a resident that has these settings                */
 
 /* control ids (09 00 id value ...) */
 #define CTL_EAR_DETECT   0x0au   /* 1 on, 2 off              */
