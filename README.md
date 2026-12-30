@@ -80,20 +80,25 @@ nano in its Bluetooth settings.
 
 ### Prebuilt package
 
-Version 1.1.4 is a preview: [prebuilt/n7airpods-1.1.4-prebuilt.zip](prebuilt/n7airpods-1.1.4-prebuilt.zip)
-([SHA-256](prebuilt/SHA256SUMS)). It holds just the app. It is not a published release yet, so `./install.sh` for this
-version needs `--build-only` or `--from-source`.
+The [1.1.4 release](https://github.com/danfragoso/n7airpods/releases/tag/v1.1.4) includes the Apple product
+images and icon described in [NOTICE.md](NOTICE.md). The package holds just the app. The installer checks the
+prebuilt ZIP against a pinned SHA-256 digest.
 
-1. Back up `Library/resident.hbapp` to your computer and unzip the package.
-1. Copy `AirPods.nanoapp` into the iPod's **Apps** folder, without replacing the whole folder. Eject.
-2. Open **AirPods** on the iPod and tap **Set Up**.
-3. Restart: hold Sleep/Wake and Home until the Apple logo appears.
+1. Download [n7airpods-1.1.4-prebuilt.zip](https://github.com/danfragoso/n7airpods/releases/download/v1.1.4/n7airpods-1.1.4-prebuilt.zip)
+   and unzip it. No compiler, Python or `ipodhax` is needed. On macOS or Linux, running `./install.sh` from this
+   checkout downloads, verifies and extracts the same package locally.
+2. Back up `Library/resident.hbapp` to your computer.
+3. Copy `AirPods.nanoapp` into the iPod's **Apps** folder, without replacing the whole folder. Eject.
+4. Open **AirPods** on the iPod and tap **Set Up**.
+5. Restart: hold Sleep/Wake and Home until the Apple logo appears.
 
 Setup adds AirPods support to the NanoApps resident you have. What Themer, Layouts and other apps added stays, in either
 order of installation; it also upgrades the residents of releases 0.1.2 and 1.1.3. The previous file is kept as
 `Library/resident.hbapp.airpods.bak`. Do not turn the iPod off during those few seconds: a half-written resident means
 reinstalling NanoApps from a computer. After NanoApps is reinstalled or updated, tap **Set Up** again.
-See [how it works](integration/README.md#the-add-on).
+See [how it works](integration/README.md#the-add-on). See
+[SHA256SUMS](https://github.com/danfragoso/n7airpods/releases/download/v1.1.4/SHA256SUMS)
+for the archive checksums.
 
 #### Previous version
 

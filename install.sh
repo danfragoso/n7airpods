@@ -11,7 +11,7 @@
 set -euo pipefail
 
 VERSION=1.1.4
-PREBUILT_SHA256=                # set when the release ZIP is published
+PREBUILT_SHA256=b3b20feef957780d0ccfa3e85e3b0e770b4634d3fbb6eaf49e58596683248195
 SOURCE=0
 NANOAPPS_REPO="https://github.com/nfzerox/NanoApps.git"
 NANOAPPS_COMMIT="31946cd88c9f54d0fd9f0f5517c1e78a2f99138e"
