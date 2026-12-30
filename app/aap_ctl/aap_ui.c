@@ -1,6 +1,7 @@
 /* aap_ui.c — the AirPods page for the 240x432 screen, in the iOS 16/17 style.
  *
- * Three states, chosen from the shared state:
+ * Four states, chosen from the shared state:
+ *   - support not installed  -> the setup page (aap_install.c): one button, then "Restart Your iPod"
  *   - no AirPods link        -> an Apple-style empty state: "Connect Your AirPods"
  *   - link, no AAP session   -> "Connecting..." (with Try Again)
  *   - connected              -> the page: name/model/status, buds and case with batteries, NOISE CONTROL,
@@ -136,8 +137,10 @@ static void set_hh(lv_obj_t *o, int h) { if (lv_obj_get_style_height(o, LV_PART_
 static void set_pos(lv_obj_t *o, int x, int y) { if (lv_obj_get_style_x(o, LV_PART_MAIN) != x || lv_obj_get_style_y(o, LV_PART_MAIN) != y) lv_obj_set_pos(o, x, y); }
 
 /* ------------------------------------------------------------------ widgets ---- */
-#define NTG 2
+#define NTG 3
+#define ID_PREF_EAR (-1)               /* not a control of the AirPods: this iPod's own setting */
 static const struct { const char *label; int id; uint16_t feat; } TG[NTG] = {
+    { "Automatic Ear Detection",      ID_PREF_EAR,     AF_EAR_DETECT },
     { "Conversation Awareness",       CTL_CONV_DETECT, AF_CONV_AWARE },
     { "Noise Cancellation with One AirPod", CTL_ONE_BUD_NC,  AF_ONE_BUD_NC },
 };
@@ -151,9 +154,10 @@ static struct {
     lv_obj_t *led;
     lv_obj_t *nc_head, *seg_box, *pill, *seg[4], *nc_caption;
     lv_obj_t *set_head, *set_box, *row[NTG], *sep[NTG], *track[NTG], *knob[NTG], *notice;
+    lv_obj_t *con_head, *con_box, *con_row[2], *con_tick[2], *con_note;
     lv_obj_t *about_head, *about_box, *about_val[3];
     /* the empty / connecting state */
-    lv_obj_t *empty, *e_title, *e_body, *e_btn, *e_dim[3], *e_img[3], *e_fb[3];
+    lv_obj_t *empty, *e_title, *e_body, *e_btn, *e_later, *e_dim[3], *e_img[3], *e_fb[3];
 } U;
 
 static const int seg_mode[4] = { 1, 3, 4, 2 };            /* Off, Transparency, Adaptive, Noise Cancellation */
@@ -264,7 +268,27 @@ static void refresh(void) { aap_ui_force(); }
 
 static void on_seg(lv_event_t *e);
 static void on_row(lv_event_t *e);
-static void on_retry(lv_event_t *e) { (void)e; if (s_ops && s_ops->connect) s_ops->connect(); }
+static uint32_t s_connect_until;                                        /* "Connect" was tapped: say so until then */
+static aap_install_t s_setup;
+static int s_setup_optional;
+static void on_later(lv_event_t *e)
+{
+    (void)e;
+    if (s_ops && s_ops->setup) s_ops->setup(0);
+}
+static void on_retry(lv_event_t *e)
+{
+    (void)e;
+    if (s_setup) {
+        if (s_ops && s_ops->setup) s_ops->setup(1);
+        return;
+    }
+    if (!s_ops || !s_ops->connect) return;
+    if (s_t && !s_t->link_avdtp && s_t->remembered) s_connect_until = (s_now + 12000u) | 1u;
+    s_ops->connect();
+    refresh();
+}
+static void on_con(lv_event_t *e);
 
 /* optimistic selections awaiting the AirPods' echo */
 static struct { uint8_t want; uint32_t t0; } PM;                         /* listening mode */
@@ -281,10 +305,30 @@ static void on_seg(lv_event_t *e)
     refresh();
 }
 
+/* What the settings are, or will be once the resident has taken the last tap. */
+static unsigned prefs_now(void)
+{
+    uint32_t v = s_t->req_prefs ? s_t->req_prefs : s_t->prefs;
+    return v & (PREF_EAR_DETECT | PREF_AUTO_CONNECT);
+}
+
+static void on_con(lv_event_t *e)
+{
+    int last = (int)(intptr_t)lv_event_get_user_data(e);
+    if (!s_t || !s_ops || !s_ops->set_prefs) return;
+    s_ops->set_prefs(last ? prefs_now() & ~PREF_AUTO_CONNECT : prefs_now() | PREF_AUTO_CONNECT);
+    refresh();
+}
+
 static void on_row(lv_event_t *e)
 {
     int i = (int)(intptr_t)lv_event_get_user_data(e);
     if (!s_t || !s_t->cid || i < 0 || i >= NTG) return;
+    if (TG[i].id == ID_PREF_EAR) {
+        if (s_ops && s_ops->set_prefs) s_ops->set_prefs(prefs_now() ^ PREF_EAR_DETECT);
+        refresh();
+        return;
+    }
     int want = s_tg_shown[i] ? 2 : 1;
     PT[i].want = (uint8_t)want; PT[i].seq0 = s_t->ctl_seq[TG[i].id]; PT[i].t0 = s_now;
     if (s_ops && s_ops->set_ctl) s_ops->set_ctl(TG[i].id, want);
@@ -468,6 +512,26 @@ void aap_ui_build(lv_obj_t *scr, int w, int h, const aap_ui_ops_t *ops)
     }
     U.notice = para(U.content, M + 14, 490, CW - 28, " ", F_SMALL, C_AMBER, LV_TEXT_ALIGN_LEFT);
 
+    /* CONNECT TO THIS IPOD: one of two */
+    static const char *con[2] = { "Automatically", "When Last Connected to This iPod" };
+    U.con_head = lbl(U.content, M + 14, 500, CW, "CONNECT TO THIS IPOD", F_SMALL, C_DIM, LV_TEXT_ALIGN_LEFT);
+    U.con_box = mk(U.content, M, 520, CW, 2 * ROW_H);
+    lv_obj_set_style_bg_color(U.con_box, lv_color_hex(C_CELL), 0);
+    lv_obj_set_style_bg_opa(U.con_box, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(U.con_box, 10, 0);
+    for (int i = 0; i < 2; i++) {
+        U.con_row[i] = mk(U.con_box, 0, i * ROW_H, CW, ROW_H);
+        lv_obj_set_style_radius(U.con_row[i], 10, 0);
+        lv_obj_set_style_bg_color(U.con_row[i], lv_color_hex(0xFFFFFF), LV_STATE_PRESSED);
+        lv_obj_set_style_bg_opa(U.con_row[i], LV_OPA_10, LV_STATE_PRESSED);
+        lv_obj_add_flag(U.con_row[i], LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(U.con_row[i], on_con, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        para(U.con_row[i], 14, i ? 10 : 18, CW - 14 - 44, con[i], F_SMALL, C_TEXT, LV_TEXT_ALIGN_LEFT);
+        U.con_tick[i] = lbl(U.con_row[i], CW - 36, 18, 22, LV_SYMBOL_OK, F_SYMBOL, C_BLUE, LV_TEXT_ALIGN_RIGHT);
+        if (!i) shape(U.con_row[i], 14, ROW_H - 1, CW - 14, 1, 0, C_SEP);
+    }
+    U.con_note = para(U.content, M + 14, 640, CW - 28, " ", F_SMALL, C_DIM, LV_TEXT_ALIGN_LEFT);
+
     /* ABOUT */
     static const char *about[3] = { "Model", "Serial", "Firmware" };
     U.about_head = lbl(U.content, M + 14, 520, CW, "ABOUT", F_SMALL, C_DIM, LV_TEXT_ALIGN_LEFT);
@@ -500,11 +564,17 @@ void aap_ui_build(lv_obj_t *scr, int w, int h, const aap_ui_ops_t *ops)
     lv_obj_add_flag(U.e_btn, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_ext_click_area(U.e_btn, 20);
     lv_obj_add_event_cb(U.e_btn, on_retry, LV_EVENT_CLICKED, NULL);
+    U.e_later = lbl(U.empty, M, 376, CW, "Not Now", F_BODY, C_DIM, LV_TEXT_ALIGN_CENTER);
+    lv_obj_add_flag(U.e_later, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(U.e_later, 12);
+    lv_obj_add_event_cb(U.e_later, on_later, LV_EVENT_CLICKED, NULL);
+    set_hidden(U.e_later, 1);
 }
 
 /* ------------------------------------------------------------------ state -> view ---- */
 typedef struct {
-    uint8_t state;                      /* 0 no link (empty), 1 connecting, 2 connected */
+    uint8_t state;                      /* 0 no link (empty), 1 connecting, 2 connected, 3 setup */
+    uint8_t setup, later;               /* the setup status, and whether it can wait */
     uint16_t feat;
     char name[32], model_name[32], model_no[16], serial[16], fw[24];
     int8_t lv[3];                       /* left, right, case: -1 unknown else percent */
@@ -514,6 +584,8 @@ typedef struct {
     uint8_t tg[NTG];                    /* toggles shown on (after optimistic overrides) */
     uint8_t notice;                     /* an ignored change is being reported */
     uint8_t art;                        /* picture set of the model, 0 = none */
+    uint8_t con;                        /* connect to this iPod: 0 not offered, 1 automatically, 2 when last connected */
+    uint8_t known;                      /* the empty page can offer to connect */
 } view_t;
 static view_t s_last;
 static int s_have_last;
@@ -532,10 +604,14 @@ static void compute(const hb_aap_state_t *t, uint32_t now, view_t *v)
 {
     memset(v, 0, sizeof *v);
     v->lv[0] = v->lv[1] = v->lv[2] = -1;
-    if (!t) { copy(v->name, sizeof v->name, "AirPods"); v->feat = AF_CASE; return; }
+    if (s_setup) { v->state = 3; v->setup = (uint8_t)s_setup; v->later = s_setup_optional != 0; }
+    if (!t || s_setup) { copy(v->name, sizeof v->name, "AirPods"); v->feat = AF_CASE; return; }
 
     int connected = t->cid && t->rx_count;
-    v->state = connected ? 2 : ((t->cid || t->link_avdtp) ? 1 : 0);
+    if (connected || t->link_avdtp || (int32_t)(now - s_connect_until) > 0) s_connect_until = 0;
+    v->state = connected ? 2 : ((t->cid || t->link_avdtp || s_connect_until) ? 1 : 0);
+    v->known = t->remembered != 0;
+    if (t->prefs & PREF_AVAILABLE) v->con = (prefs_now() & PREF_AUTO_CONNECT) ? 1 : 2;
     const aap_model_t *m = aap_model_find(t->le_model, t->dev_model, t->dev_name);
     v->feat = m->feat;
     v->art = m->art;
@@ -571,6 +647,7 @@ static void compute(const hb_aap_state_t *t, uint32_t now, view_t *v)
 
     /* toggles: actual state, overridden by a tap until the AirPods echo it (or ignore it) */
     for (int i = 0; i < NTG; i++) {
+        if (TG[i].id == ID_PREF_EAR) { v->tg[i] = (prefs_now() & PREF_EAR_DETECT) != 0; continue; }
         unsigned id = (unsigned)TG[i].id;
         int on = t->ctl_val[id] == 1;
         if (PT[i].want) {
@@ -584,6 +661,32 @@ static void compute(const hb_aap_state_t *t, uint32_t now, view_t *v)
 }
 
 /* ------------------------------------------------------------------ view -> widgets ---- */
+static const struct { const char *title, *body, *button; } k_setup[] = {
+    [AAP_INST_READY] = { "Set Up\nAirPods", "Adds AirPods support to this iPod. Your other apps and themes are not "
+                         "changed.", "Set Up" },
+    [AAP_INST_UPDATE] = { "Update\nAirPods", "Installs newer AirPods support. Your other apps and themes are not "
+                          "changed.", "Update" },
+    [AAP_INST_WORKING] = { "Setting Up\nAirPods", "This takes a few seconds. Keep the iPod turned on.", "" },
+    [AAP_INST_RESTART] = { "Restart\nYour iPod", "Hold Sleep/Wake and Home until the Apple logo appears.\n\nIf you see "
+                           "this again after a restart, your NanoApps version is not supported yet.", "" },
+    [AAP_INST_NEWER] = { "Update\nThis App", "This iPod has newer AirPods support than this app. Copy the latest AirPods "
+                         "app to it.", "" },
+    [AAP_INST_BUILT_IN] = { "Reinstall\nNanoApps", "This iPod has an older AirPods version that this app cannot "
+                            "update. Reinstall NanoApps, then open AirPods again.", "" },
+    [AAP_INST_MISSING] = { "Reinstall\nNanoApps", "The NanoApps system file was not found. Reinstall NanoApps, then "
+                           "open AirPods again.", "" },
+    [AAP_INST_DAMAGED] = { "Reinstall\nNanoApps", "The NanoApps system file could not be read. Reinstall NanoApps, "
+                           "then open AirPods again.", "" },
+    [AAP_INST_TOO_BIG] = { "No Room for\nAirPods", "What other apps added to NanoApps leaves no room for AirPods "
+                           "support. Nothing was changed.", "" },
+    [AAP_INST_NO_MEMORY] = { "Not Enough\nMemory", "Nothing was changed. Restart your iPod and open AirPods before "
+                             "other apps.", "Try Again" },
+    [AAP_INST_WRITE_FAILED] = { "Setup Did\nNot Finish", "NanoApps is as it was before. Check that the iPod has free "
+                                "space, then try again.", "Try Again" },
+    [AAP_INST_BROKEN] = { "Do Not Restart\nYour iPod", "The NanoApps system file could not be saved. Connect the iPod "
+                          "to a computer and reinstall NanoApps first.", "" },
+};
+
 static void apply(const view_t *v)
 {
     uint16_t f = v->feat;
@@ -593,11 +696,15 @@ static void apply(const view_t *v)
     set_hidden(U.page, v->state != 2);
     set_hidden(U.empty, v->state == 2);
     if (v->state != 2) {
-        int connecting = v->state == 1;
-        set_text(U.e_title, connecting ? "Connecting..." : "Connect Your\nAirPods");
+        int connecting = v->state == 1, setup = v->state == 3;
+        set_hidden(U.e_later, !v->later);
+        set_hidden(U.e_btn, setup && !k_setup[v->setup].button[0]);
+        set_text(U.e_title, setup ? k_setup[v->setup].title : connecting ? "Connecting..." : "Connect Your\nAirPods");
         set_yy(U.e_body, connecting ? 196 : 222);
-        set_text(U.e_body, connecting ? "Setting up the link to your AirPods."
+        set_text(U.e_body, setup ? k_setup[v->setup].body : connecting ? "Setting up the link to your AirPods."
+                          : v->known ? "Put them in your ears and tap Connect, or press play on this iPod."
                           : "Pair or connect your AirPods in Settings > Bluetooth. Their battery and controls appear here.");
+        set_text(U.e_btn, setup ? k_setup[v->setup].button : !connecting && v->known ? "Connect" : "Try Again");
         const aap_art_t *ea = aap_art_get(v->art ? v->art : 6);          /* unknown model: a generic pair of the current design */
         for (int k = 0; k < 3; k++) {
             set_hidden(U.e_dim[k], 0);
@@ -673,7 +780,7 @@ static void apply(const view_t *v)
     /* settings rows this model has, stacked from the top of the box */
     int y = nc ? NC_Y + 106 : NC_Y + 2, vis = 0, last = -1;
     for (int i = 0; i < NTG; i++) {
-        int show = (f & TG[i].feat) != 0;
+        int show = (f & TG[i].feat) != 0 && (TG[i].id != ID_PREF_EAR || v->con);
         set_hidden(U.row[i], !show);
         if (!show) continue;
         set_yy(U.row[i], vis * ROW_H);
@@ -693,6 +800,18 @@ static void apply(const view_t *v)
         y = y + 20 + vis * ROW_H + 6 + 38;                       /* the note may need two lines: reserve them */
     }
 
+    /* connect to this iPod */
+    set_hidden(U.con_head, !v->con); set_hidden(U.con_box, !v->con); set_hidden(U.con_note, !v->con);
+    if (v->con) {
+        set_yy(U.con_head, y + 6);
+        set_yy(U.con_box, y + 26);
+        for (int i = 0; i < 2; i++) set_hidden(U.con_tick[i], v->con != i + 1);
+        set_yy(U.con_note, y + 26 + 2 * ROW_H + 6);
+        set_text(U.con_note, v->con == 1 ? "Pressing play on this iPod connects your AirPods."
+                                         : "Pressing play connects them unless another device used them last.");
+        y = y + 26 + 2 * ROW_H + 6 + 54;
+    }
+
     /* about, then the scroll extent */
     set_yy(U.about_head, y + 6);
     set_yy(U.about_box, y + 26);
@@ -700,6 +819,13 @@ static void apply(const view_t *v)
     set_text(U.about_val[1], v->serial[0] ? v->serial : "-");
     set_text(U.about_val[2], v->fw[0] ? v->fw : "-");
     set_hh(U.content, y + 26 + 3 * 32 + 20);          /* the scroll extent */
+}
+
+void aap_ui_set_setup(aap_install_t status, int optional)
+{
+    s_setup = status;
+    s_setup_optional = optional;
+    refresh();
 }
 
 void aap_ui_update(const hb_aap_state_t *t, uint32_t now_ms)

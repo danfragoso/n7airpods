@@ -18,6 +18,8 @@
 #include "hb_aap_shared.h"
 #include "compat_fixes.h"
 #include "avrcp_test.h"
+#include "aap_handoff.h"
+#include "aap_auto.h"
 #include <string.h>
 #ifdef AAP_RELAY_DIAGNOSTIC
 #include "aap_relay_diag.h"
@@ -58,6 +60,19 @@ static uint32_t s_channel_peer0;
 static uint32_t s_channel_peer1;
 static int s_channel_snapshot_valid;
 static int s_channel_btl_logged;
+static uint32_t s_poll_busy;       /* the UI task and an app's draw tick can both drive the poll */
+static uint32_t s_poll_ms;         /* uptime of the last completed poll */
+static uint32_t s_link_ms;         /* background poll: when the current AVDTP link was first seen */
+
+/* Handoff between devices (aap_handoff.h). Everything here runs on the Bluetooth task: from the sink when a
+ * message arrives, or dispatched by hb_aap_handoff_wake. The UI poll sleeps with the screen, so it cannot
+ * be the one to notice that play was pressed. */
+#define HANDOFF_PATH "/Apps/Data/airpods-handoff.on"
+static uint32_t s_ho_on;
+static void handoff_receive(const uint8_t *p, unsigned len);
+static void auto_load(void);
+static void auto_requests(void);
+static uint32_t s_ear_opens;       /* the session the ear state in s_aap belongs to */
 
 #ifdef AAP_RELAY_DIAGNOSTIC
 #define AAP_DIAG_MARKER "/Apps/Data/aap-relay-diag.once"
@@ -146,6 +161,12 @@ static void aap_diag_packet(const uint8_t *p, unsigned len)
 #define RC_SKIP_SETTLING      (-103)
 #define SETTLE_TICKS          1u
 
+#ifdef AAP_EXTENSION
+/* As an add-on (system/airpods_extension) the state is handed out by its service query: the shared block belongs to
+ * the resident and may end before these fields. */
+hb_aap_state_t *hb_aap_shared_state(void) { return &s_aap; }
+static void publish(void) { s_ready_published = 1; }
+#else
 static void publish(void)
 {
     if (!hb_shared) return;
@@ -154,6 +175,7 @@ static void publish(void)
     hb_shared->aap_magic = HB_AAP_SHARED_MAGIC;
     s_ready_published = 1;
 }
+#endif
 
 int hb_aap_poll(void);     /* forward decl for the trampoline below */
 
@@ -178,6 +200,8 @@ void hb_aap_init(void)
         }
     }
 #endif
+    s_ho_on = hb_fs_exists(HANDOFF_PATH) ? 1u : 0u;
+    auto_load();
     aap_le_attach(&s_aap); /* BLE side: advertisement parser + scan control (aap_le.c) */
     if (hb_shared) publish();
 }
@@ -185,6 +209,7 @@ void hb_aap_init(void)
 /* Receive sink: cb(cid, data, len, fn). The buffer is shared and reused, so the
  * only safe thing to do is copy what we need now. */
 static unsigned s_cb_log;
+static uint32_t s_ready_opens;                  /* the session whose channel the firmware reported open */
 static void aap_advance(void);
 
 /* The firmware calls this for several event kinds with different argument shapes,
@@ -209,6 +234,11 @@ static void *aap_sink(void *a, void *b, void *c, void *d)
         }
         hb_trace_log("AAPRX   ", ((uint32_t)len << 16) | (op & 0xffffu), hb_time_uptime_ms());
     }
+    s_ready_opens = s_aap.opens;
+    if (pb >= 0x08000000u && pb < 0x0c000000u && len >= 6 && len <= 1024u && s_ear_opens != s_aap.opens) {
+        s_aap.ear_l = s_aap.ear_r = -1;             /* a new session: nothing is known about the ears yet */
+        s_ear_opens = s_aap.opens;                  /* and the AirPods answered: before aap_advance looks */
+    }
     aap_advance();
     if (pb >= 0x08000000u && pb < 0x0c000000u && len >= 6 && len <= 1024u) {
         const uint8_t *p = (const uint8_t *)b;
@@ -216,6 +246,7 @@ static void *aap_sink(void *a, void *b, void *c, void *d)
         if (len <= 0x0c000000u - pb) aap_diag_packet(p, len);
 #endif
         s_aap.rx_count++;
+        if (s_ho_on) handoff_receive(p, len);
         unsigned op = (unsigned)p[4] | ((unsigned)p[5] << 8);
         if (op == 0x0004 && len >= 7) {                 /* battery */
             unsigned n = p[6], i = 7;
@@ -451,14 +482,16 @@ static int s_in_adv;
  * the exact battery levels in their LE advertisements and proves an advertisement is from *our* AirPods. */
 static uint8_t s_f_key[8] = { 4,0,4,0, 0x30,0, 0x04,0 };
 
-static int aap_tx(const void *pkt, int len, unsigned cid)
+static int aap_tx_with(uint8_t bs[64], const void *pkt, int len, unsigned cid)
 {
-    for (unsigned i = 0; i < sizeof s_bs; i++) s_bs[i] = 0;
-    if (((int (*)(void *, unsigned))A_BS_INIT)(s_bs, 2) != 0) return -1;
-    int rc = ((int (*)(void *, const void *, int, unsigned))A_BS_PUT)(s_bs, pkt, len, 2);
+    for (unsigned i = 0; i < 64u; i++) bs[i] = 0;
+    if (((int (*)(void *, unsigned))A_BS_INIT)(bs, 2) != 0) return -1;
+    int rc = ((int (*)(void *, const void *, int, unsigned))A_BS_PUT)(bs, pkt, len, 2);
     if (rc != 0) return rc;
-    return ((int (*)(int, unsigned, unsigned, void *, int))A_L2C_WRITE)(0, cid, 0, s_bs, 0);
+    return ((int (*)(int, unsigned, unsigned, void *, int))A_L2C_WRITE)(0, cid, 0, bs, 0);
 }
+
+static int aap_tx(const void *pkt, int len, unsigned cid) { return aap_tx_with(s_bs, pkt, len, cid); }
 
 /* L2CAP write status 0x194 = the firmware has no channel object for our CID yet (the remote has not
  * accepted the connection). That is "not ready", not a failure: wait 250 ms and try again without
@@ -474,13 +507,31 @@ static void not_ready_backoff(uint32_t now)
     if (++s_early > 80u) s_tx_tries = 10u;      /* about 20 s of "not ready": give up until the next session */
 }
 
+/* The firmware accepts a write shortly before the channel is really open, and the AirPods then never answer:
+ * no settings, handoff or stem volume until the next connection (2 of 3 early writes in recordings, none of
+ * the later ones). So wait for the firmware's open event, and start over if they stay silent anyway. */
+#define READY_WAIT_MS  8000u    /* send without the event after this */
+#define ANSWER_MS      1500u    /* they normally answer the first frame within 0.5 s */
+#define HELLO_ROUNDS   5u
+static uint32_t s_chan_ms, s_hello_ms;
+static unsigned s_hello_rounds;
+
 static void aap_advance(void)
 {
-    if (s_in_adv || s_tx >= 4 || s_tx_tries >= 10) return;
+    int answered = s_ear_opens == s_aap.opens;    /* set by the first packet of a session */
+    if (s_in_adv || (answered && s_tx >= 4)) return;
     uint8_t *c = find_chan(AAP_PSM, 1);
     if (!c) return;                               /* not open yet */
     unsigned cid = *(volatile uint16_t *)(c + 2);
     uint32_t now = hb_time_uptime_ms();
+    if (!s_chan_ms) s_chan_ms = now | 1u;
+    if (s_tx && !answered && s_hello_rounds < HELLO_ROUNDS && (int32_t)(now - s_hello_ms) >= (int32_t)ANSWER_MS) {
+        s_hello_rounds++;
+        s_tx = 0; s_tx_tries = 0; s_tx_block_ms = 0;
+        hb_trace_log("AAPAGAIN", cid, s_hello_rounds);
+    }
+    if (s_tx >= 4 || s_tx_tries >= 10) return;
+    if (!s_tx && s_ready_opens != s_aap.opens && (int32_t)(now - s_chan_ms) < (int32_t)READY_WAIT_MS) return;
     if ((int32_t)(now - s_tx_block_ms) < 0) return;
     s_in_adv = 1;
     if (s_tx == 0) {
@@ -489,7 +540,7 @@ static void aap_advance(void)
         int rc = aap_tx(s_f_hello, sizeof s_f_hello, cid);
         hb_trace_log("AAPTX1R ", (uint32_t)rc, 0);
         if (rc == RC_CHAN_NOT_READY) not_ready_backoff(now);
-        if (rc == 0) { s_tx = 1; s_tx_ms = now; }
+        if (rc == 0) { s_tx = 1; s_tx_ms = now; s_hello_ms = now; }
     } else if (s_tx == 1 && (int32_t)(now - s_tx_ms) >= 150) {
         s_tx_tries++;
         hb_trace_log("AAPTX2  ", cid, s_tx_tries);
@@ -561,25 +612,365 @@ static void aap_send_mode(void)
     s_in_adv = 0;
 }
 
+/* ---- handoff ------------------------------------------------------------------ */
+#define SELF_ADDR       0x08a8d790u    /* the nano's Bluetooth address in the firmware's system information.
+                                        * Only trusted once the AirPods list the same address. */
+#define MP_GLOBAL       0x088132f8u    /* MediaPlayer singleton, as in earpods.c */
+#define MP_VTABLE       0x087a1af0u
+#define HO_GAP_MS       90u
+#define HO_SLOTS        4u
+#define HO_DUMPS        6u
+#define BT_DISPATCH_FN  0x084173dcu    /* run a callback on the Bluetooth task, as in airpods_volume_sync.c */
+
+static hoff_rx_t s_ho_rx;
+static hoff_state_t s_ho;
+static uint32_t s_ho_session;                   /* which AAP session the state above belongs to */
+static uint8_t s_ho_target[HOFF_DEVICES][6];
+static uint8_t s_ho_media, s_ho_hijack;         /* targets still to be sent to, one bit each */
+static uint8_t s_ho_own;                        /* ownership request still to be sent */
+static uint8_t s_ho_streaming, s_ho_tries, s_ho_slot, s_ho_dumps;
+static uint32_t s_ho_tx_ms;
+static uint32_t s_ho_known;                     /* the AirPods listed us, so decisions are possible */
+static uint32_t s_ho_dispatched, s_ho_wake_ms;
+/* The stack keeps a pointer to an outgoing frame, not a copy, so consecutive frames need own buffers. The
+ * UI poll sends with s_bs, so this task needs its own descriptors too. */
+static uint8_t s_ho_frame[HO_SLOTS][HOFF_FRAME_MAX];
+static uint8_t s_ho_bs[HO_SLOTS][64] __attribute__((aligned(8)));
+
+static uint8_t auto_pressed(void);
+
+static int media_playing(void)
+{
+    uintptr_t mp = *(volatile uintptr_t *)MP_GLOBAL;
+    if (mp < 0x08000000u || mp > 0x0c000000u - 0x7au || (mp & 3u)) return 0;
+    return *(volatile uint32_t *)mp == MP_VTABLE && *(volatile uint8_t *)(mp + 0x79u) == 1u;
+}
+
+static void handoff_queue(const uint8_t *self, int own, int streaming)
+{
+    uint8_t others = 0;
+    for (unsigned i = 0; i < s_ho_rx.count; i++) {
+        memcpy(s_ho_target[i], s_ho_rx.addr[i], 6);
+        if (memcmp(s_ho_rx.addr[i], self, 6)) others |= (uint8_t)(1u << i);
+    }
+    s_ho_own = (uint8_t)own;
+    s_ho_streaming = (uint8_t)streaming;
+    s_ho_media = others;
+    s_ho_hijack = own ? others : 0u;
+    s_ho_tries = 0;
+}
+
+static int handoff_pending(void) { return s_ho_own || s_ho_media || s_ho_hijack; }
+
+/* One frame per call: ownership, then our streaming state, then the request to let go. */
+static void handoff_send(const uint8_t *self, unsigned cid, uint32_t now)
+{
+    if (!handoff_pending() || now - s_ho_tx_ms < HO_GAP_MS) return;
+    uint8_t *f = s_ho_frame[s_ho_slot];
+    uint8_t *mask = s_ho_media ? &s_ho_media : &s_ho_hijack;
+    unsigned len, kind = 0, i = 0;
+    if (s_ho_own) {
+        static const uint8_t ctl[11] = { 4,0,4,0, 9,0, HOFF_CTL_OWNS, 1, 0,0,0 };
+        memcpy(f, ctl, sizeof ctl);
+        len = sizeof ctl;
+    } else {
+        while (!(*mask & (1u << i))) i++;
+        kind = s_ho_media ? 1u : 2u;
+        len = s_ho_media ? hoff_media(f, s_ho_target[i], self, s_ho_streaming)
+                         : hoff_hijack(f, s_ho_target[i]);
+    }
+    int rc = len ? aap_tx_with(s_ho_bs[s_ho_slot], f, (int)len, cid) : -1;
+    s_ho_slot = (uint8_t)((s_ho_slot + 1u) % HO_SLOTS);
+    s_ho_tx_ms = now;
+    hb_trace_log("HOTX    ", (kind << 8) | (kind ? i : 1u), (uint32_t)rc);
+    if (rc && ++s_ho_tries < 5u) return;        /* try the same frame again */
+    s_ho_tries = 0;
+    if (s_ho_own) s_ho_own = 0;
+    else *mask &= (uint8_t)~(1u << i);
+}
+
+/* Returns the open channel's cid, forgetting everything learned on an earlier session. */
+static unsigned handoff_session(void)
+{
+    uint8_t *c = find_chan(AAP_PSM, 1);
+    if (!c) return 0;
+    unsigned cid = *(volatile uint16_t *)(c + 2);
+    uint32_t session = (s_aap.opens << 16) | cid;
+    if (session != s_ho_session) {
+        s_ho_session = session;
+        memset(&s_ho, 0, sizeof s_ho);
+        memset(&s_ho_rx, 0, sizeof s_ho_rx);
+        s_ho_own = s_ho_media = s_ho_hijack = s_ho_dumps = 0;
+        s_ho_known = 0;
+    }
+    return cid;
+}
+
+static void self_addr(uint8_t self[6])
+{
+    for (unsigned i = 0; i < 6u; i++) self[i] = ((const volatile uint8_t *)SELF_ADDR)[i];
+}
+
+static void handoff_run(void)
+{
+    unsigned cid = handoff_session();
+    if (!cid) return;
+    uint8_t self[6];
+    self_addr(self);
+    /* The AirPods send the list once, usually before the handshake is finished: note it now, act later. */
+    s_ho_known = hoff_find(&s_ho_rx, self) >= 0;
+    if (s_tx < 4) return;
+    if (!s_ho.started) s_ho.pressed = auto_pressed();
+    uint32_t now = hb_time_uptime_ms();
+    int playing = media_playing();
+    hoff_action_t act = hoff_step(&s_ho, &s_ho_rx, self, playing, now);
+    if (act != HOFF_NONE) hb_trace_log("HOACT   ", act, ((uint32_t)s_ho_rx.count << 8) | (uint32_t)playing);
+    switch (act) {
+    case HOFF_CLAIM:   handoff_queue(self, 1, 1); break;
+    case HOFF_INFORM:  handoff_queue(self, 0, 1); break;
+    case HOFF_STOPPED: handoff_queue(self, 0, 0); break;
+    case HOFF_CONCEDE: s_ho_own = s_ho_media = s_ho_hijack = 0; break;
+    default: break;
+    }
+    handoff_send(self, cid, now);
+}
+
+static void handoff_receive(const uint8_t *p, unsigned len)
+{
+    if (!handoff_session() || !hoff_receive(&s_ho_rx, p, len)) return;
+    if (p[4] == 0x2eu) hb_trace_log("HOLIST  ", s_ho_rx.count, 0);
+    if (p[4] == 0x0eu) hb_trace_log("HOSRC   ", s_ho_rx.src_type, (uint32_t)hoff_find(&s_ho_rx, s_ho_rx.src));
+    if (p[4] == 0x11u) {
+        hb_trace_log("HOREL   ", s_ho_rx.lost, len);
+        if (s_ho_dumps < HO_DUMPS) {
+            s_ho_dumps++;
+            for (unsigned o = 12u; o < len && o < 172u; o += 8u) {
+                uint32_t w[2] = { 0, 0 };
+                for (unsigned k = 0; k < 8u && o + k < len; k++) w[k >> 2] |= (uint32_t)p[o + k] << (8u * (k & 3u));
+                hb_trace_log("HORELD  ", w[0], w[1]);
+            }
+        }
+    }
+    handoff_run();
+}
+
+static void handoff_callback(void *arg)
+{
+    (void)arg;
+    uint32_t lag = hb_time_uptime_ms() - s_ho_wake_ms;
+    if (lag > 200u) hb_trace_log("HOLAG   ", lag, 0);
+    __atomic_store_n(&s_ho_dispatched, 0u, __ATOMIC_RELEASE);
+    handoff_run();
+}
+
+/* Called about ten times a second from the EarPods task, which keeps running with the screen off. Costs a
+ * few reads unless playback changed or frames are waiting. */
+void hb_aap_handoff_wake(void)
+{
+    if (!s_ho_on || !s_ho_known || s_tx < 4 ||
+        (s_ho.started && !handoff_pending() && media_playing() == s_ho.playing && !s_ho.stop_ms)) return;
+    if (!find_chan(AAP_PSM, 1) || __atomic_exchange_n(&s_ho_dispatched, 1u, __ATOMIC_ACQ_REL)) return;
+    s_ho_wake_ms = hb_time_uptime_ms();
+    if (((uint32_t (*)(void (*)(void *), void *, void *))(BT_DISPATCH_FN | 1u))(handoff_callback, 0, 0))
+        __atomic_store_n(&s_ho_dispatched, 0u, __ATOMIC_RELEASE);
+}
+
+/* ---- automatic ear detection, connect to this iPod ----------------------------- */
+#define AUTO_PATH        "/Apps/Data/airpods-settings.bin"
+#define VOLMGR_GLOBAL    0x08812ce0u    /* as in airpods_volume_sync.c; the output route is the byte at +100 */
+#define VOLMGR_VTABLE    0x087a04b0u
+#define ROUTE_JACK       0u
+#define ROUTE_BLUETOOTH  5u
+#define HEADSET_PTR      0x08909204u    /* THeadset singleton; the type of what is plugged in is at +82 */
+#define HEADSET_VTABLE   0x087eff50u
+#define SERVICE_MANAGER  0x084127e4u    /* BT::ServiceManager singleton                              */
+#define DEVICE_MANAGER   0x0841d3c0u    /* BT::DeviceManager singleton                               */
+#define GET_DEVICE       0x0840cdc4u    /* getDevice(manager, address, create)                       */
+#define CONNECT_SERVICES 0x082c8b38u    /* connectServices(manager, device, mask); 0 = started       */
+#define PRESSED_MS       30000u     /* long enough for the AirPods to connect and list their devices */
+
+static auto_file_t s_auto;
+static uint32_t s_auto_dirty;                   /* the file is behind s_auto; the UI task writes it */
+static ear_state_t s_ear;
+static rejoin_state_t s_rejoin;
+static uint32_t s_auto_session;                 /* the AirPods are connected, or were at the last look */
+static uint32_t s_press_ms;                     /* when play was last pressed, 0 = not since starting up */
+
+static uintptr_t singleton(uint32_t global, uint32_t vtable)
+{
+    uintptr_t o = *(volatile uintptr_t *)global;
+    if (o < 0x08000000u || o > 0x0c000000u - 0x80u || (o & 3u)) return 0;
+    return *(volatile uint32_t *)o == vtable ? o : 0;
+}
+
+static unsigned audio_route(void)
+{
+    uintptr_t v = singleton(VOLMGR_GLOBAL, VOLMGR_VTABLE);
+    return v ? *(volatile uint8_t *)(v + 100u) : 0xffu;
+}
+
+/* Another device is playing through the AirPods. */
+static int others_have_airpods(void)
+{
+    return s_ho_on && s_ho_known && s_ho_rx.src_type && memcmp(s_ho_rx.src, (const void *)SELF_ADDR, 6);
+}
+
+int hb_aap_playing_here(void)
+{
+    return media_playing() && audio_route() == ROUTE_BLUETOOTH && !others_have_airpods();
+}
+
+/* Music that was already playing when the AirPods connect must not take them from another device, but a press
+ * of play must, including one made while the control channel was still opening. */
+static uint8_t auto_pressed(void)
+{
+    return s_press_ms && hb_time_uptime_ms() - s_press_ms < PRESSED_MS;
+}
+
+static void auto_publish(void)
+{
+    s_aap.prefs = PREF_AVAILABLE | s_auto.prefs;
+    s_aap.remembered = s_auto.known;
+}
+
+static void auto_load(void)
+{
+    if (!auto_file_ok(&s_auto, hb_fs_read(AUTO_PATH, &s_auto, sizeof s_auto))) {
+        memset(&s_auto, 0, sizeof s_auto);
+        s_auto.magic = AUTO_MAGIC;
+        s_auto.prefs = PREF_EAR_DETECT | PREF_AUTO_CONNECT;
+        s_auto.last_here = 1;
+    }
+    auto_publish();
+}
+
+/* Play was pressed or Connect was tapped. Does what tapping the AirPods in Settings > Bluetooth does, and like
+ * Settings may call it from any task: it takes the firmware's locks and only queues the work. */
+static void auto_connect(uint32_t why)
+{
+    if (!s_auto.known) return;
+    void *devices = ((void *(*)(void))(DEVICE_MANAGER | 1u))();
+    void *services = ((void *(*)(void))(SERVICE_MANAGER | 1u))();
+    void *device = devices ? ((void *(*)(void *, const uint8_t *, int))(GET_DEVICE | 1u))(devices, s_auto.addr, 0) : 0;
+    int rc = -1;                                /* no longer paired */
+    if (device && services)
+        rc = ((int (*)(void *, void *, uint32_t))(CONNECT_SERVICES | 1u))(services, device, 0xffffffffu);
+    hb_trace_log("AUTOCON ", why, (uint32_t)rc);
+}
+
+/* On the UI task: settings from the app, the AirPods to remember, and the file. */
+static void auto_requests(void)
+{
+    uint32_t req = s_aap.req_prefs;
+    if (req) {
+        s_aap.req_prefs = 0;
+        uint8_t prefs = (uint8_t)(req & (PREF_EAR_DETECT | PREF_AUTO_CONNECT));
+        if (prefs != s_auto.prefs) { s_auto.prefs = prefs; s_auto_dirty = 1; }
+    }
+    if (s_bd_valid && s_aap.cid && s_aap.rx_count && s_ear_opens == s_aap.opens &&
+        (!s_auto.known || memcmp(s_auto.addr, s_bd, 6))) {
+        s_auto.known = 0;
+        memcpy(s_auto.addr, s_bd, 6);
+        s_auto.known = 1;
+        s_auto_dirty = 1;
+    }
+    auto_publish();
+    if (s_aap.req_connect) {
+        s_aap.req_connect = 0;
+        if (!s_aap.link_avdtp) auto_connect(2u);
+    }
+    if (__atomic_exchange_n(&s_auto_dirty, 0u, __ATOMIC_ACQ_REL) &&
+        !hb_fs_write(AUTO_PATH, &s_auto, sizeof s_auto))
+        hb_trace_log("AUTOFILE", 0, 0);         /* the settings hold until the next restart */
+}
+
+/* Called about ten times a second from the EarPods task, screen on or off. */
+void hb_aap_auto_poll(void)
+{
+    uint32_t now = hb_time_uptime_ms();
+    int playing = media_playing();
+    unsigned linked = count_chan_open(AVDTP_PSM);
+
+    if (linked && s_aap.cid && s_ear_opens == s_aap.opens) s_auto_session = 1;
+    if (!linked && s_auto_session) {
+        s_auto_session = 0;
+        uint8_t self[6];
+        self_addr(self);
+        uint8_t last = (uint8_t)rejoin_was_last(others_have_airpods(), s_ho_known && hoff_joining(&s_ho_rx, self));
+        if (last != s_auto.last_here) { s_auto.last_here = last; s_auto_dirty = 1; }
+        hb_trace_log("AUTOEND ", last, s_ho_rx.count);
+    }
+
+    /* Only look at what is plugged in when it matters. */
+    int allowed = s_auto.known && ((s_auto.prefs & PREF_AUTO_CONNECT) || s_auto.last_here);
+    if (allowed && playing && !linked) {
+        uintptr_t h = singleton(HEADSET_PTR, HEADSET_VTABLE);
+        unsigned route = audio_route();
+        allowed = (route == ROUTE_JACK || route == ROUTE_BLUETOOTH) && !(h && *(volatile uint16_t *)(h + 82u));
+    }
+    if (playing && s_rejoin.started && !s_rejoin.playing && now - s_rejoin.stop_ms >= REJOIN_GAP_MS)
+        s_press_ms = now | 1u;
+    if (rejoin_step(&s_rejoin, playing, linked != 0, allowed, now)) auto_connect(1u);
+
+    int known = (s_auto.prefs & PREF_EAR_DETECT) && linked && s_aap.cid && s_ear_opens == s_aap.opens;
+    ear_action_t act = ear_step(&s_ear, known ? s_aap.ear_l : -1, known ? s_aap.ear_r : -1, playing,
+                                audio_route() == ROUTE_BLUETOOTH && !others_have_airpods(), now);
+    if (act == EAR_NONE) return;
+    uintptr_t mp = singleton(MP_GLOBAL, MP_VTABLE);
+    hb_trace_log("AUTOEAR ", act, ((uint32_t)s_aap.ear_l << 8) | (uint32_t)s_aap.ear_r);
+    if (!mp) return;
+    void *const *vt = *(void *const *const *)mp;
+    if (act == EAR_PAUSE) ((void (*)(void *, int32_t))vt[0x110u / 4u])((void *)mp, 0);
+    else if (*(volatile uint8_t *)(mp + 0x79u) == 2u) ((void (*)(void *))vt[0x118u / 4u])((void *)mp);
+}
+
 /* Called from the resident's dispatch hook. Cheap when nothing needs doing:
  * two table scans and a byte read. */
-#ifdef AAP_RELAY_DIAGNOSTIC
 static int aap_poll_body(void);
 int hb_aap_poll(void)
 {
+    /* Two overlapping polls could each open a channel on the same link. */
+    if (__atomic_exchange_n(&s_poll_busy, 1u, __ATOMIC_ACQUIRE)) return 0;
+#ifdef AAP_RELAY_DIAGNOSTIC
     int diag_entered = aap_diag_enter(0u);
+#endif
     int rc = aap_poll_body();
+#ifdef AAP_RELAY_DIAGNOSTIC
     aap_diag_leave(0u, diag_entered);
+#endif
+    s_poll_ms = hb_time_uptime_ms();
+    __atomic_store_n(&s_poll_busy, 0u, __ATOMIC_RELEASE);
     return rc;
 }
+
+/* Driven by the resident's Home-controller timer on the UI task. Home dispatch goes quiet as soon as
+ * the user leaves the home screen, so without this the channel (and with it volume sync) only came
+ * up if the AirPods app was opened. Returns the delay until the next call, in ms. */
+#define BG_IDLE_MS     1000u
+#define BG_BUSY_MS     250u    /* an open or the handshake is in progress */
+#define BG_SETTLE_MS   2000u   /* let the audio link finish coming up before opening on it */
+#define BG_YIELD_MS    500u    /* the app or Home dispatch is already polling */
+unsigned hb_aap_background_poll(void)
+{
+    uint32_t now = hb_time_uptime_ms();
+    if (!count_chan_open(AVDTP_PSM)) s_link_ms = 0;
+    else if (!s_link_ms) s_link_ms = now | 1u;
+
+    if (s_poll_ms && now - s_poll_ms < BG_YIELD_MS && !s_pending_ms && (!s_was_open || s_tx >= 4))
+        return BG_IDLE_MS;
+    if (s_link_ms && !find_chan(AAP_PSM, 1) && !s_pending_ms &&
+        (int32_t)(now - s_link_ms) < (int32_t)BG_SETTLE_MS)
+        return BG_BUSY_MS;
+    hb_aap_poll();
+    return s_pending_ms || (s_was_open && s_tx < 4 && s_tx_tries < 10) ? BG_BUSY_MS : BG_IDLE_MS;
+}
+
 static int aap_poll_body(void)
-#else
-int hb_aap_poll(void)
-#endif
 {
     if (!s_ready_published) publish();
     aap_le_poll();                                  /* LE scan control: a few compares when idle */
     s_aap.link_avdtp = count_chan_open(AVDTP_PSM);  /* the page shows "connect your AirPods" when this is 0 */
+    auto_requests();
 
     /* Trace every entry so we can confirm the poll is firing at all.
      * (The trace ring survives resets; see ./start trace N.) */
@@ -623,6 +1014,7 @@ int hb_aap_poll(void)
     s_aap.state = 0;
     s_aap.cid = 0;
     s_tx = 0; s_tx_tries = 0; s_early = 0; s_tx_block_ms = 0;
+    s_chan_ms = 0; s_hello_rounds = 0;
     if (s_was_open) {                       /* session just ended */
         s_channel_snapshot_valid = 0;
         s_channel_btl_logged = 0;

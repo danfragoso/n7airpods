@@ -126,9 +126,10 @@ All are opcode `0x0009`, 11 bytes. Identifiers from LibrePods `control_commands.
 
 ### Opcodes seen on this device that are *not* control
 
-`0x000C`, `0x000E`, `0x002E` are the audio-source and connected-devices exchanges and carry
-often-encrypted payloads. They are **not** required for noise control, battery or ear
-detection; the first attempt mistook them for a mandatory unlock step. Ignore them.
+`0x000E` (audio source), `0x002E` (connected devices) and `0x0010`/`0x0011` (messages to and from another
+connected device) are **not** required for noise control, battery or ear detection; the first attempt mistook
+them for a mandatory unlock step. Only the optional [handoff](../integration/README.md#handoff-between-devices)
+uses them. `0x000C` is undocumented; ignore it.
 
 ## Out of scope
 

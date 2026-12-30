@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ./install.sh                 download, verify and unpack the prebuilt files for manual copying
-# ./install.sh --from-source   update just the app over USB (needs an AAP query service)
-# --replace-resident BACKUP    install matching resident too, given an exact local backup
+# ./install.sh --from-source   install just the app over USB; it adds its own AirPods support to the resident
+# --replace-resident BACKUP    replace the resident with one that has AirPods built in, given an exact local backup
 # ./install.sh --build-only    build locally without writing to the iPod
 # ./install.sh --restore-stock reinstall the unpatched NanoApps resident
 # --nanoapps DIR               choose a source checkout (implies --from-source)
@@ -10,8 +10,8 @@
 # -h, --help                   show this help
 set -euo pipefail
 
-VERSION=1.1.3
-PREBUILT_SHA256=57592cdc7f8caffcac8892dd4a9bafa4eaa6653f22530816b72ba35d114b9e85
+VERSION=1.1.4
+PREBUILT_SHA256=                # set when the release ZIP is published
 SOURCE=0
 NANOAPPS_REPO="https://github.com/nfzerox/NanoApps.git"
 NANOAPPS_COMMIT="31946cd88c9f54d0fd9f0f5517c1e78a2f99138e"
@@ -60,7 +60,7 @@ if [ ! -f "$HERE/app/aap_ctl/aap_art.c" ]; then
 fi
 
 if [ "$SOURCE$BUILD_ONLY$RESTORE" = 000 ]; then
-    [ -n "$PREBUILT_SHA256" ] || die "No verified 1.1.3 release ZIP is published; use --build-only."
+    [ -n "$PREBUILT_SHA256" ] || die "No verified $VERSION release ZIP is published; use --build-only."
     need curl
     need unzip
     name="n7airpods-$VERSION-prebuilt.zip"
@@ -131,6 +131,7 @@ overlay() {    # overlay DIR: patch + new files + the app
     local dir="$1"
     check_overlay "$compatible_sources/sdk" "$dir/sdk"
     check_overlay "$compatible_sources/system" "$dir/system"
+    check_overlay "$compatible_sources/tools" "$dir/tools"
     check_overlay "$HERE/app/aap_ctl" "$dir/apps/aap_ctl"
     if patched "$dir"; then
         note "NanoApps patch already applied"
@@ -141,7 +142,7 @@ overlay() {    # overlay DIR: patch + new files + the app
         die "integration/compatible/nanoapps.patch does not apply to $dir.
        No files were reset. Use a clean checkout: --nanoapps <new directory>"
     fi
-    (cd "$compatible_sources" && tar cf - sdk system) | (cd "$dir" && tar xf -)
+    (cd "$compatible_sources" && tar cf - sdk system tools) | (cd "$dir" && tar xf -)
     note "copied the resident modules"
     mkdir -p "$dir/apps/aap_ctl"
     if command -v rsync >/dev/null 2>&1; then
@@ -167,7 +168,7 @@ if [ "$RESTORE" = 1 ]; then
     checkout "$STOCK"
     patched "$STOCK" && die "$STOCK has the AirPods patch applied; use a clean directory"
     confirm "This replaces the resident on the connected iPod nano with NanoApps' own, and restarts the iPod.
-The AirPods app will then show 'Resident update needed' until you install it again; delete
+The AirPods app will then offer to set itself up again; delete
 Apps/AirPods.nanoapp from the iPod's disk to remove it."
     say "Installing the stock resident"
     (cd "$STOCK" && ./start install --resident-only)
@@ -201,13 +202,14 @@ fi
 # The patched NanoApps installer validates the running runtime and optional
 # backup on the mounted volume, then publishes app and resident in one transaction.
 if [ -n "$BACKUP" ]; then
-    confirm "This installs AirPods and replaces the resident, removing any other resident modifications.
+    confirm "This installs AirPods and replaces the resident. An installed Themer V10 extension is kept;
+any other resident modifications are removed.
 This experimental build was tested on one nano. Keep your exact backup for rollback."
 else
-    confirm "This installs only AirPods. The current resident must already provide the AirPods query service.
-To install the matching resident too, cancel and use --replace-resident /path/to/backup.hbapp."
+    confirm "This installs only the AirPods app. Open it on the iPod and tap Set Up; it adds AirPods support to the
+resident you have and keeps Themer, Layouts and other additions."
 fi
 
 (cd "$WORK" && N7AIRPODS_BACKUP="$BACKUP" ./start install aap_ctl)
 say "Done."
-note "On the iPod: pair your AirPods in Settings if you have not, connect them, then open the AirPods app."
+note "On the iPod: pair your AirPods in Settings if you have not, connect them, then open the AirPods app. If it asks, tap Set Up and restart."

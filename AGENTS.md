@@ -22,9 +22,15 @@ the app, resident bridge, composer, or installer.
   exactly one compatible shared block, refuses unknown layouts and existing
   services, wraps `hb_shared.trace` with compare-and-swap, and forwards
   ordinary trace events.
+- The app installs its own resident support: `app/aap_ctl/aap_install.c` appends the add-on in
+  `integration/compatible/system/airpods_extension/` to the installed resident. Keep the record in
+  `airpods_extension.h` stable and raise `AIRPODS_EXT_VERSION` with every change to the add-on or the modules it shares
+  with the integrated resident. It must contain no code that matches Themer's registration-call pattern.
 - The bridge does not start a second transport or patch Bluetooth instructions.
-- The Themer source is unavailable and takes priority. Layouts and AirPods must
-  preserve existing Home, shared-state, service, and resident entry behavior.
+- Themer's source is at github.com/ZanuZoss/Themer; its V10 patcher appends to the
+  resident and redirects the unique app-registration call, so keep that call
+  sequence unique and the resident span under 256 KiB. `themer_carry.py` mirrors
+  it for resident replacement. Layouts and AirPods must preserve existing Home, shared-state, service, and resident entry behavior.
   Independent injection chains must share resident identity and hook checks,
   never replace the resident wholesale.
 - The extension's hardware publication path is disabled. The separate release
@@ -40,7 +46,9 @@ the app, resident bridge, composer, or installer.
   app directory.
 - Optional resident markers are `/Apps/Data/btlog.off` and
   `/Apps/Data/did.on`; `/Apps/Data/airpods-stock-volume-sync.off` disables
-  volume sync. No marker belongs in a release ZIP by default.
+  volume sync. `/Apps/Data/airpods-volume-outbound.on` opts in to nano-to-AirPods
+  sync and `/Apps/Data/airpods-volume-half-on-connect.on` to the unfinished
+  halfway option. No marker belongs in a release ZIP by default.
 - Preserve existing app folders and `/Data`; the user package contains only app
   files and an empty Data directory.
 
@@ -52,6 +60,12 @@ the app, resident bridge, composer, or installer.
   resident in `.nanoapps-compatible`; other installer modes can write to a device.
 - `NANOAPPS=.nanoapps-compatible python3 -m unittest tools.test_stock_volume_emulator`
   tests the integrated stock-path bridge with Unicorn.
+- `NANOAPPS=.nanoapps-compatible python3 -m unittest tools.test_handoff_emulator` tests device handoff.
+- `NANOAPPS=.nanoapps-compatible python3 -m unittest tools.test_auto_emulator` tests ear detection, reconnecting and
+  the volume limit.
+- `NANOAPPS=.nanoapps-compatible python3 -m unittest tools.test_app_loading_emulator` tests making room for big apps.
+- `NANOAPPS=.nanoapps-compatible python3 tools/test_aap_install.py` tests the app's resident installer, and
+  `tools/test_addon_emulator.py` boots its result in Unicorn. `RESIDENT_SAMPLES` and `THEMER_PATCHER` add real files.
 - `python3 tools/test_compose_resident_extension.py` tests offline composition
   without Unicorn.
 - `tools/run_host_tests.sh` runs host protocol and parser tests.
@@ -71,11 +85,10 @@ the app, resident bridge, composer, or installer.
 
 - `python3 tools/package_airpods_release.py` builds `build/packages/AirPods-G7.zip`
   and `build/packages/AirPods-G7-source.zip`.
-- `python3 tools/package_release.py` builds and verifies the 1.1.3 matching
-  app/resident ZIP and developer source ZIP. Both release scripts require Apple
+- `python3 tools/package_release.py` builds and verifies the 1.1.4 app ZIP
+  and developer source ZIP. Both release scripts require Apple
   product images and icon art. Keep the generic mode available for local builds.
-- The 1.1.3 ZIP keeps the resident in `Optional-Resident/`. USB app updates
-  preserve the resident. Use `--replace-resident BACKUP` only for deliberate
+- The 1.1.4 ZIP has only `Apps/AirPods.nanoapp` and the read-me; the app adds its resident support itself. Use `--replace-resident BACKUP` only for deliberate
   combined installs with a matching backup off the device.
 - The user ZIP contains `AirPods-G7/Apps/` and `AirPods-G7/Data/`, no resident,
   and no existing user data.

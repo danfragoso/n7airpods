@@ -5,6 +5,7 @@
 .nanoapps-upstream-stock/
 .nanoapps-compatible/
 .nanoapps-compatible-stock/
+.nanoapps-*backup/
 build/
 tooling/
 .DS_Store

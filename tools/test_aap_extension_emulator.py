@@ -19,7 +19,7 @@ STACK = 0x09F00000
 STOP = 0x09E00000
 DISPATCH = 0x087CB9DC + 0x190
 LEGACY_SLOTS = (200, 216)
-STATE_SIZE = 436
+STATE_SIZE = 452
 STATE_POLL_OFFSET = 64
 SHARED_MAGIC = 0x48534248
 AAP_MAGIC = 0x32504141
@@ -100,7 +100,7 @@ class ExtensionSafetyTests(unittest.TestCase):
         self.assertEqual(m.call("find_shared", base, 64), base + 28)
         self.assertEqual(m.call("find_shared", base, 35), 0)
 
-    def legacy_fixture(self, slot, abi=11):
+    def legacy_fixture(self, slot, abi=12):
         m = self.m
         image, shared, state = 0x09800000, 0x09800100, 0x09800400
         original_entry, prior_trace = 0x08001001, 0x08002001
@@ -139,7 +139,7 @@ class ExtensionSafetyTests(unittest.TestCase):
 
     def test_incompatible_legacy_transport_is_not_replaced(self):
         m = self.m
-        image, shared, _, prior_trace = self.legacy_fixture(LEGACY_SLOTS[1], abi=12)
+        image, shared, _, prior_trace = self.legacy_fixture(LEGACY_SLOTS[1], abi=11)
         m.call("payload_entry", image, 0x1000, 123)
         self.assertEqual(m.word(shared + 32), prior_trace)
         self.assertEqual(m.word(DISPATCH), 0x08003001)

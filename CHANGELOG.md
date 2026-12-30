@@ -1,5 +1,36 @@
 # Changelog
 
+## 1.1.4 - NanoApps 31946cd: handoff, ear detection and room for big apps
+
+This is the n7airpods version, not the NanoApps one. NanoApps `31946cd` (2026-12-23) is newer than NanoApps 1.1.5.
+
+
+- Install by copying the app alone. It adds AirPods support to the installed NanoApps resident with one tap and keeps what
+  Themer, Layouts and other apps added. It also upgrades the 0.1.2 and 1.1.3 residents. The release ZIP no longer
+  contains a resident. See [the notes](integration/README.md#the-add-on).
+- Add experimental, opt-in nano-to-AirPods volume sync, enabled by `/Apps/Data/airpods-volume-outbound.on`.
+  See [the notes and known risk](integration/README.md#volume-sync).
+- Add experimental, opt-in handoff between the nano and other devices sharing the AirPods, enabled by
+  `/Apps/Data/airpods-handoff.on`. See [the notes](integration/README.md#handoff-between-devices).
+- Add Automatic Ear Detection and Connect to This iPod to the app. Taking an AirPod out pauses, putting it back
+  resumes. Pressing play reconnects the AirPods after another device pushed the iPod out. See
+  [the notes](integration/README.md#ear-detection-and-reconnecting). App and resident must be updated together (ABI 12).
+- Claim the AirPods after reconnecting, too, and show their volume on the iPod when they connect.
+- Wait until the control channel is really open before using it, and start over if the AirPods stay silent. A connection
+  could end up without settings, handoff or stem volume.
+- Respect Settings > Volume Limit on the AirPods. The firmware applies it only to the headphone jack, and volume sync
+  used to treat the limit as full volume.
+- Add an unfinished halfway-on-connect option. Leave it disabled.
+- Reduce the memory the app needs at launch by drawing directly to the framebuffer.
+- Open apps that need more memory than is free, such as Themer, by giving back some of the firmware's unused media
+  buffers. See [the notes](integration/README.md#memory-for-big-apps).
+- Send outbound volume changes at once instead of through the firmware queue, which could hold them
+  for up to 2 seconds.
+- Keep the AirPods control channel polled from a Home-controller timer on every screen. Volume sync used to
+  start only after the AirPods app was opened, because Home dispatch stops once the user leaves Home.
+- Keep an installed Themer V10 extension when `--replace-resident` replaces the resident. Unrecognized Themer
+  layouts stop the install before anything is written.
+
 ## 1.1.3 - NanoApps 31946cd with compatibility changes (#7)
 
 - Add stock-path AirPods volume-swipe synchronization to the working resident, enabled by default with an opt-out.

@@ -106,6 +106,8 @@ overlay() {    # overlay DIR: patch + new files + the app
     cp "$HERE/integration/hb_aap_shared.h" "$dir/sdk/hb_aap_shared.h"
     cp "$HERE/integration/hb_extension.h" "$dir/sdk/hb_extension.h"
     cp "$HERE/integration/aap_extension.mk" "$dir/apps/aap_extension/Makefile"
+    mkdir -p "$dir/system/airpods_extension"        # only the header: this app does not carry the add-on
+    cp "$HERE/integration/compatible/system/airpods_extension/airpods_extension.h" "$dir/system/airpods_extension/"
     note "copied the relocatable resident extension"
     mkdir -p "$dir/apps/aap_ctl"
     if command -v rsync >/dev/null 2>&1; then

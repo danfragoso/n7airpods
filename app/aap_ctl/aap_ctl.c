@@ -8,7 +8,7 @@
  *     the receive callback, and app images are unloaded with their heap arena), the LE listener and the
  *     scan. Opening the channel from an app killed the device twice; the resident's dispatch hook is safe.
  *   - So the app only *reads* hb_aap_state_t and *records intent* in it (a tap never touches Bluetooth):
- *     req_mode, req_ctl, want_open. The resident acts on them in its poll.
+ *     req_mode, req_ctl, req_prefs, req_connect, want_open. The resident acts on them in its poll.
  *   - A tap is not an acknowledgement: the page shows what the AirPods report back (mode_seen, ctl_val).
  */
 #include "hb_sdk.h"
@@ -17,7 +17,11 @@
 #include "hb_aap_shared.h"
 #include "aap_resident.h"
 #include "lvgl/lvgl.h"
+#include "aap_present.h"
 #include "aap_ui.h"
+#include "aap_install.h"
+#include "airpods_extension.h"
+#include <string.h>
 
 /* ---- resident-owned transport state ---- */
 static hb_aap_state_t *transport(void)
@@ -41,14 +45,63 @@ static void op_ctl(int id, int value)
     s_ctlq[s_ctlq_w++ % 8u] = 0x80000000u | ((uint32_t)id << 8) | (uint32_t)(value & 0xff);
 }
 
-/* "Try Again": the resident forgets every back-off and reopens the channel as soon as the link allows. */
+/* "Try Again": the resident forgets every back-off and reopens the channel as soon as the link allows.
+ * "Connect": without a link, it first connects to the AirPods it remembers. */
 static void op_connect(void)
 {
     hb_aap_state_t *t = transport();
-    if (t && !t->cid) t->want_open = 2;
+    if (!t || t->cid) return;
+    if (!t->link_avdtp && t->remembered) t->req_connect = 1;
+    t->want_open = 2;
 }
 
-static const aap_ui_ops_t k_ops = { op_mode, op_ctl, op_connect };
+static void op_prefs(unsigned prefs)
+{
+    hb_aap_state_t *t = transport();
+    if (t && (t->prefs & PREF_AVAILABLE)) t->req_prefs = 0x80000000u | prefs;
+}
+
+/* ---- setup: the resident add-on this app carries (aap_install.c) ---- */
+static int s_setup_wait;                /* frames until the write starts, so the page can say so first */
+
+/* The running add-on's version; 0 = none, or support that is part of the resident. */
+static uint32_t running_version(void)
+{
+    void *service = 0;
+    if (!hb_extension_query(hb_shared, AIRPODS_EXT_VERSION_SERVICE, &service)) return 0;
+    const airpods_ext_record_t *r = (const airpods_ext_record_t *)service;
+    return memcmp(r->marker, AIRPODS_EXT_MARKER, sizeof r->marker) == 0 ? r->version : 0;
+}
+
+static void setup_check(void)
+{
+    int works = transport() != 0;
+    uint32_t version = running_version();
+    aap_install_t s;
+    if (works && (!version || version >= AIRPODS_EXT_VERSION)) return;
+    s = aap_install_check();
+    hb_trace_log("AAPSETUP", (uint32_t)s, version);
+    if (works && s != AAP_INST_UPDATE && s != AAP_INST_RESTART) return;
+    aap_ui_set_setup(s, works);
+}
+
+static void op_setup(int accept)
+{
+    if (!accept) { aap_ui_set_setup(AAP_INST_NONE, 0); return; }
+    if (s_setup_wait) return;
+    s_setup_wait = 3;
+    aap_ui_set_setup(AAP_INST_WORKING, 0);
+}
+
+static void setup_tick(void)
+{
+    if (!s_setup_wait || --s_setup_wait) return;
+    aap_install_t s = aap_install_run();
+    hb_trace_log("AAPSETUP", (uint32_t)s, AIRPODS_EXT_VERSION);
+    aap_ui_set_setup(s, 0);
+}
+
+static const aap_ui_ops_t k_ops = { op_mode, op_ctl, op_connect, op_prefs, op_setup };
 
 /* ---- one UI tick: drive the resident's poll, refresh the page ---- */
 #define US() (*(volatile uint32_t *)0x3c700484u)       /* the free-running microsecond counter (hb_time's source) */
@@ -58,7 +111,6 @@ static const aap_ui_ops_t k_ops = { op_mode, op_ctl, op_connect };
  *   UIPOLL  average, longest time in the resident's poll (us)
  *   UIREN   frames that actually drew something (render > 1.5 ms), their average render time (us)
  *   UIRENX  longest render (us)
- *   UIFLUSH time (us) spent copying dirty rectangles to the display in the window, and the pixels copied
  *   UIPRES  direct presents while scrolling: count, average us (the whole cost of a scroll frame in fast mode)
  *   UIPRESX longest present (us); ms<<16 | frames spent in fast scroll in the window (frames/ms = frame rate)
  *   UISNAP  page cache (printed when it changes): pictures<<16|failures, last ms<<24|biggest free block (bytes)
@@ -100,6 +152,7 @@ static void aap_tick(void)
         return;
     }
 #endif
+    setup_tick();
     hb_aap_state_t *t = transport();
     /* Home dispatch is quiet while we are the foreground app, so the resident's poll (channel upkeep,
      * LE scan control, queued requests) is driven from here. Everything it does lives in the resident. */
@@ -123,8 +176,6 @@ static void aap_tick(void)
             hb_trace_log("UIPRESX ", s_pres_max, s_fast_ms << 16 | (s_fast_frames & 0xffffu));   /* longest us; ms and frames in fast scroll */
             s_pres_n = s_pres_sum = s_pres_max = 0; s_fast_frames = s_fast_ms = 0;
         }
-        extern unsigned int hb_lv_flush_us, hb_lv_flush_px, hb_lv_flush_n;     /* sdk/hb_lv_surface.c */
-        if (hb_lv_flush_n) { hb_trace_log("UIFLUSH ", hb_lv_flush_us, hb_lv_flush_px); hb_lv_flush_us = hb_lv_flush_px = hb_lv_flush_n = 0; }
         {
             uint32_t sn_taken, sn_failed, sn_ms, sn_free;
             aap_ui_snap_stats(&sn_taken, &sn_failed, &sn_ms, &sn_free);
@@ -150,13 +201,13 @@ HB_APP_ENTRY(payload_entry)
     hb_trace_log("AAPA", 2, 0);
     aap_ui_build(lv_screen_active(), 240, 432, &k_ops);
     aap_ui_update(transport(), hb_time_uptime_ms());
+    setup_check();
     extern unsigned int hb_lv_first_refresh_us;      /* sdk/hb_lv_surface.c: the first full-screen refresh */
     hb_trace_log("LVFIRST ", hb_lv_first_refresh_us, 0);
     {   /* the direct presenter, and touch sampling at the frame rate: LVGL reads the touch panel every 30 ms by default,
          * which caps a drag at 33 position updates a second; 8 ms follows every frame. The fling slows down per
          * read (10 % by default at 30 ms), so a shorter period needs a smaller percentage to travel as far. */
-        extern void hb_lv_present565(const void *pic, int stride, int pic_h, int sy);
-        aap_ui_set_present(hb_lv_present565);
+        aap_ui_set_present(aap_present565);
         lv_indev_t *in = lv_indev_get_next(NULL);
         if (in) {
             lv_timer_t *rt = lv_indev_get_read_timer(in);
